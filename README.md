@@ -1,11 +1,11 @@
-# FetchFlow 1.4.2 — 原生安装包构建项目
+# FetchFlow 1.4.3 — 原生安装包构建项目
 
 目标：打开 DMG 或 EXE 即可使用。最终产物集成 Python 解释器、Tk/Tcl GUI、aria2 下载内核、TLS 证书和内核对应源码。终端用户无需安装 Python、Homebrew 或 aria2。
 
 ## 产物（构建成功后）
-- FetchFlow-1.4.2-macOS-arm64.dmg：Apple Silicon Mac（M 系列）
-- FetchFlow-1.4.2-macOS-x86_64.dmg：Intel Mac
-- FetchFlow-1.4.2-Windows-x64.exe：Windows 64 位便携式独立应用（无需安装程序或管理员权限）
+- FetchFlow-1.4.3-macOS-arm64.dmg：Apple Silicon Mac（M 系列）
+- FetchFlow-1.4.3-macOS-x86_64.dmg：Intel Mac
+- FetchFlow-1.4.3-Windows-x64.exe：Windows 64 位便携式独立应用（无需安装程序或管理员权限）
 
 从 GitHub Releases 下载对应操作系统的已构建发行文件。
 
@@ -94,3 +94,7 @@ V1.2.0 改用 macOS 风格的圆角卡片、系统浅色/深色模式、自带�
 ## V1.4.2 主界面日志页面
 
 左侧运行日志改为主窗口右侧内容页，不再打开独立日志窗口。返回任务列表后保留下载状态；再次查看日志保留日志类型和自动刷新设置。隐藏日志页时停止刷新定时器，避免后台读取日志占用资源。
+
+## V1.4.3 快速关闭
+
+点击关闭立即隐藏窗口，后台停止新一轮轮询、保存任务及断点、执行 aria2 原生快速停止，确认内核退出才结束软件进程。日志记录关闭方式、返回码、耗时。应用数据目录实例锁防止旧实例尚未退出时新实例竞争保存任务。

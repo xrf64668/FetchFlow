@@ -55,4 +55,14 @@ class EngineTests(unittest.TestCase):
             e=Engine.__new__(Engine);e.port=server.server_port;e.secret="test";e.opener=build_opener(ProxyHandler({}))
             with self.assertRaisesRegex(RuntimeError,"GID 1234 is not found"):e.status("1234")
         finally:server.shutdown();server.server_close();thread.join()
+    def test_close_prefers_native_fast_shutdown(self):
+        class Proc:
+            code=None
+            def poll(self):return self.code
+            def wait(self,timeout):self.code=0;return 0
+        e=Engine.__new__(Engine);e.proc=Proc();calls=[]
+        e.call=lambda method,*args:calls.append(method)
+        result=e.close()
+        self.assertEqual(calls,["forceShutdown"]);self.assertEqual(result["returncode"],0)
+        self.assertEqual(result["method"],"forceShutdown")
 if __name__=="__main__": unittest.main()

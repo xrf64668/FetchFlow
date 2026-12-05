@@ -57,7 +57,9 @@ def run(report):
         c.resume(t);wait(c,lambda:t["done"]>paused)
         result["resume"]=True
         # Close an active task, then restore persisted state while server is unavailable.
-        engine.close();engine=None;c.detach();snapshot=c.tasks
+        shutdown=engine.close();assert shutdown["returncode"] is not None
+        result["active_shutdown"]=shutdown
+        engine=None;c.detach();snapshot=c.tasks
         assert (Path(folder)/"sample.bin.aria2").exists()
         control["outage"]=True
         engine=start(exe,folder);c=Controller(snapshot);c.attach(engine);t=c.tasks[0]
@@ -93,7 +95,7 @@ def run(report):
         wait(c,lambda:all(t["status"]=="complete" for t in c.tasks),60)
         for task in c.tasks:assert hashlib.sha256((Path(folder)/task["name"]).read_bytes()).digest()==hashlib.sha256(payload).digest()
         result.update(ok=True,batch_four_completed=True)
-        engine.close();engine=None
+        result["idle_shutdown"]=engine.close();engine=None
     except Exception as e:result.update(ok=False,stage=stage,error=str(e),traceback=traceback.format_exc())
     finally:
         if engine:engine.close()

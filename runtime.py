@@ -1,5 +1,5 @@
 """Single-owner background runtime: RPC, task state, persistence, and logging."""
-import copy, logging, logging.handlers, queue, time, threading, re, traceback, os
+import copy, logging, logging.handlers, queue, time, threading, re, traceback, os, sys
 from pathlib import Path
 from engine import Engine, find_engine, load_state, save_state
 from tasks import Controller, new_task, target, prepare_batch
@@ -29,13 +29,34 @@ def tail(path,max_bytes=128*1024,max_lines=900):
         return "\n".join(text.splitlines()[-max_lines:])
     except FileNotFoundError:return "暂无日志。"
     except OSError as e:return f"读取日志失败：{e}"
+class InstanceLock:
+    """Prevent a newly-launched app from racing an old instance's final state save."""
+    def __init__(self,path):self.path=Path(path);self.file=None
+    def acquire(self):
+        self.path.parent.mkdir(parents=True,exist_ok=True)
+        f=self.path.open("a+b")
+        try:
+            if sys.platform=="win32":
+                import msvcrt
+                if f.seek(0,2)==0:f.write(b"\0");f.flush()
+                f.seek(0);msvcrt.locking(f.fileno(),msvcrt.LK_NBLCK,1)
+            else:
+                import fcntl
+                fcntl.flock(f.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except OSError:
+            f.close();return False
+        self.file=f;return True
+    def release(self):
+        if self.file:
+            self.file.close();self.file=None
+
 class Runtime:
     """All mutations run on one worker. UI gets detached snapshots, never RPC calls."""
     def __init__(self,store,engine_factory=Engine,engine_lookup=find_engine,interval=0.6):
         self.store=Path(store);self.statefile=self.store/"tasks.json";self.log=LogService(self.store)
         self.commands=queue.Queue();self.events=queue.Queue();self.snapshots=queue.Queue(maxsize=1)
         self.engine_factory=engine_factory;self.engine_lookup=engine_lookup;self.interval=interval
-        self.thread=threading.Thread(target=self.run,name="DownloadWorker",daemon=True)
+        self.thread=threading.Thread(target=self.run,name="DownloadWorker",daemon=True);self.lock=InstanceLock(self.store/"instance.lock")
         self.stopped=threading.Event();self.closing=False;self.engine=None;self.ready=False;self.version="";self.failed=0;self.engine_at=0;self.retry_at=0
         self.controller=Controller();self.directory=str(Path.home()/"Downloads");self.threads=16
         self.last_save=0;self.dirty=False;self.last_snapshot=None;self.state_signature=None
@@ -122,7 +143,9 @@ class Runtime:
         self.engine=self.engine_factory(exe,self.log.directory);self.engine_at=time.monotonic();self.ready=False;self.emit("notice","内核启动中")
     def stop_engine(self):
         if self.engine:
-            try:self.engine.close()
+            try:
+                result=self.engine.close()
+                if result:self.log.info("aria2 关闭结果：%s",result)
             except Exception as e:self.log.warning("内核关闭异常: %s",e)
         self.engine=None;self.ready=False;self.controller.detach()
     def tick(self):
@@ -141,7 +164,7 @@ class Runtime:
                 self.log.error("内核连接失败: %s",e);self.stop_engine();self.retry_at=now+3;self.emit("notice","内核重新连接中")
             return
         previous=self.states();before=[(t.get("done"),t.get("status"),t.get("gid")) for t in self.controller.tasks]
-        try:self.controller.poll(16);self.failed=0
+        try:self.controller.poll(16,should_stop=lambda:self.closing);self.failed=0
         except Exception as e:
             self.failed+=1;self.log.warning("RPC 轮询失败 (%s): %s",self.failed,e)
         if self.engine.proc.poll() is not None or self.failed>=3:
@@ -153,7 +176,15 @@ class Runtime:
         self.persist()
     def run(self):
         try:
-            self.log.info("FetchFlow 1.4.2 后台服务启动")
+            acquired=self.lock.acquire()
+        except OSError as e:
+            self.log.error("实例锁启动失败：%s",e);self.emit("instance_busy","无法创建实例锁，请检查应用数据目录权限。");self.closing=True;self.log.close();self.stopped.set();return
+        if not acquired:
+            self.log.warning("已有 FetchFlow 实例在运行或退出，不启动第二个下载内核")
+            self.emit("instance_busy","另一个 FetchFlow 实例仍在运行或正在安全退出，请稍后重新打开。")
+            self.closing=True;self.log.close();self.stopped.set();return
+        try:
+            self.log.info("FetchFlow 1.4.3 后台服务启动")
             state=load_state(self.statefile);self.controller=Controller(state.get("tasks",[]));self.directory=state.get("directory",self.directory);self.threads=state.get("threads",16)
             self.log.info("已读取 %s 个历史任务",len(self.controller.tasks));self.publish()
             next_tick=0
@@ -162,12 +193,15 @@ class Runtime:
                 except queue.Empty:k=None;a=()
                 if k=="shutdown":break
                 if k:self.handle(k,a);self.publish()
-                if time.monotonic()>=next_tick:
+                if not self.closing and time.monotonic()>=next_tick:
                     self.tick();self.publish();next_tick=time.monotonic()+self.interval
         except Exception as e:
             self.log.error("后台异常: %s",traceback.format_exc());self.emit("notice","后台异常："+str(e))
         finally:
-            self.log.info("正在保存任务并关闭内核");self.persist(True);self.stop_engine();self.persist(True)
-            self.log.info("后台服务已安全停止")
-            try:self.log.close()
-            finally:self.stopped.set()
+            started=time.monotonic()
+            try:
+                self.log.info("正在保存任务并关闭内核");self.persist(True);self.stop_engine();self.persist(True)
+                self.log.info("后台服务已安全停止，退出用时 %.3f 秒",time.monotonic()-started)
+                self.log.close()
+            finally:
+                self.lock.release();self.stopped.set()

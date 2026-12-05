@@ -232,12 +232,13 @@ class Controller:
         if status=="paused" and t["intent"]=="run":
             self.engine.call("unpause",t["gid"]);t["status"]="waiting";return
         t["status"]=status
-    def poll(self,limit=None):
+    def poll(self,limit=None,should_stop=None):
         if not self.engine: return
         candidates=[t for t in self.tasks if t.get("intent")=="run" or (t.get("gid") and t["status"] not in ("paused","complete"))]
         if limit and len(candidates)>limit:
             start=self.poll_index%len(candidates);candidates=(candidates[start:]+candidates[:start])[:limit];self.poll_index+=limit
         for t in candidates:
+            if should_stop and should_stop():break
             if t.get("gid") and t["status"]!="complete":
                 self.apply(t,self.engine.status(t["gid"]))
             elif t["intent"]=="run" and t["status"] in ("waiting","starting","retrying","stopped") and self.clock()>=t.get("retry_at",0):

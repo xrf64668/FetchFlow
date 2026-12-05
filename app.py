@@ -307,7 +307,7 @@ class App:
         self.engine_label=label(side,"内核启动中",12,MUTED,anchor="w");self.engine_label.grid(row=8,column=0,sticky="ew",padx=18,pady=(8,4))
         self.update_button=btn(side,"检查内核更新",self.check_update,width=160);self.update_button.grid(row=9,column=0,padx=14,pady=(0,9),sticky="ew")
         self.log_nav=btn(side,"运行日志",self.show_logs,width=160);self.log_nav.grid(row=10,column=0,padx=14,pady=(0,9),sticky="ew")
-        label(side,"v1.4.2",11,MUTED).grid(row=11,column=0,pady=(0,18))
+        label(side,"v1.4.3",11,MUTED).grid(row=11,column=0,pady=(0,18))
         self.workspace=ctk.CTkFrame(r,fg_color=BG,corner_radius=0);self.workspace.grid(row=0,column=1,sticky="nsew");self.workspace.grid_columnconfigure(0,weight=1);self.workspace.grid_rowconfigure(0,weight=1)
         main=ctk.CTkFrame(self.workspace,fg_color=BG,corner_radius=0);self.task_page=main;main.grid(row=0,column=0,sticky="nsew");main.grid_columnconfigure(0,weight=1);main.grid_rowconfigure(2,weight=1)
         head=ctk.CTkFrame(main,fg_color="transparent");head.grid(row=0,column=0,sticky="ew",padx=26,pady=(25,12));head.grid_columnconfigure(0,weight=1)
@@ -344,6 +344,8 @@ class App:
         finally:
             if not self.closing:self.root.after(200,self.poll)
     def handle_event(self,kind,args):
+        if kind=="instance_busy":
+            self.native_dialog(messagebox.showinfo,"FetchFlow",args[0],parent=self.root);self.close();return
         if kind=="notice":self.footer.configure(text=args[0]);return
         if kind=="done":self.pending.discard(args[0]);self.refresh();return
         if kind=="added":
@@ -555,15 +557,22 @@ class App:
         if show_link:btn(actions,"官方发布页",lambda:webbrowser.open(RELEASES),width=110).pack(side="right",padx=8)
     def close(self):
         if self.closing:return
-        self.closing=True;self.watch_stop.set();
+        self.closing=True;self.watch_stop.set()
         if self.log_page:self.log_page.deactivate()
-        self.footer.configure(text="正在后台保存断点并退出…");self.refresh()
+        # Hide the desktop immediately; keep the event loop alive until aria2 and
+        # state persistence finish. Never detach into an uncontrolled orphan.
+        if self.worker:self.worker.log.info("用户关闭窗口，后台安全退出")
+        try:
+            for w in self.root.winfo_children():
+                if isinstance(w,ctk.CTkToplevel) and w.winfo_exists():w.withdraw()
+            self.root.withdraw()
+        except tk.TclError:pass
         if not self.worker:self.root.destroy();return
         self.worker.stop()
         def check():
             if self.worker.stopped.is_set():self.root.destroy()
-            else:self.heartbeat=time.monotonic();self.root.after(150,check)
-        self.root.after(150,check)
+            else:self.heartbeat=time.monotonic();self.root.after(75,check)
+        self.root.after(75,check)
 if __name__=="__main__":
     if len(sys.argv)>2 and sys.argv[1]=="--ui-self-test":
         import json,tempfile
@@ -638,6 +647,14 @@ if __name__=="__main__":
                 app.show_update_dialog("版本检测结果","测试版本",True);root.update_idletasks()
                 assert app.update_dialog.winfo_exists() and app.update_dialog.grab_current() is None
                 app.update_dialog.destroy();report["modal_watchdog_guard"]=True;report["nonblocking_update_result"]=True
+                class SlowShutdown:
+                    def __init__(self):
+                        self.stopped=threading.Event();self.log=type("Log",(),{"info":lambda *args:None})()
+                    def stop(self):pass
+                app.worker=SlowShutdown()
+                started=time.monotonic();app.close();root.update_idletasks()
+                assert root.state()=="withdrawn" and time.monotonic()-started<1.0 and not app.worker.stopped.is_set()
+                report["instant_window_hide"]=True
             report.update(ok=True,pause_resume_controls=True,log_viewer=True)
         except Exception as e:
             report.update(ok=False,error=repr(e),traceback=traceback.format_exc())

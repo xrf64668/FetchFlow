@@ -1,6 +1,6 @@
 import threading,time,tempfile,unittest
 from pathlib import Path
-from runtime import Runtime,tail,redact
+from runtime import Runtime,tail,redact,InstanceLock
 from engine import load_state
 class DummyProcess:
     def poll(self):return None
@@ -52,6 +52,25 @@ class RuntimeTests(unittest.TestCase):
                 kind,args=rt.events.get_nowait();self.assertEqual(kind,"batch_added")
                 self.assertEqual((args[1]["added"],args[1]["duplicates"]),(2,1))
             finally:rt.log.close()
+    def test_instance_lock_prevents_second_runtime(self):
+        with tempfile.TemporaryDirectory() as d:
+            first=InstanceLock(Path(d)/"instance.lock");second=InstanceLock(Path(d)/"instance.lock")
+            self.assertTrue(first.acquire())
+            try:self.assertFalse(second.acquire())
+            finally:first.release()
+            self.assertTrue(second.acquire());second.release()
+    def test_busy_runtime_does_not_overwrite_existing_state(self):
+        with tempfile.TemporaryDirectory() as d:
+            from engine import save_state
+            original={"tasks":[{"name":"preserve"}]}
+            save_state(Path(d)/"tasks.json",original)
+            lock=InstanceLock(Path(d)/"instance.lock");self.assertTrue(lock.acquire())
+            rt=Runtime(d,engine_factory=EngineStub,engine_lookup=lambda:"fake")
+            try:
+                rt.start();self.assertTrue(rt.stopped.wait(3))
+                kind,_=rt.events.get_nowait();self.assertEqual(kind,"instance_busy")
+                self.assertEqual(load_state(Path(d)/"tasks.json"),original)
+            finally:lock.release()
     def test_tail_and_redaction(self):
         with tempfile.TemporaryDirectory() as d:
             p=Path(d)/"test.log";p.write_text("line1\nline2\nline3",encoding="utf-8")

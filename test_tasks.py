@@ -101,5 +101,11 @@ class Tests(unittest.TestCase):
         for task in plan["tasks"]:self.c.add(task,launch=False)
         self.assertEqual(self.e.n,1);self.assertEqual([t["status"] for t in plan["tasks"]],["waiting","waiting"])
         self.c.poll();self.assertEqual(self.e.n,3)
+    def test_poll_stops_launching_when_exit_requested(self):
+        plan=prepare_batch("https://example.org/b.iso https://example.org/c.iso",self.tmp.name,8,self.c.tasks)
+        for task in plan["tasks"]:self.c.add(task,launch=False)
+        self.c.poll(16,should_stop=lambda:True)
+        self.assertEqual(self.e.n,1)
+        self.assertTrue(all(t["gid"] is None for t in plan["tasks"]))
     def test_retry_codes(self):self.assertTrue(retryable("6"));self.assertFalse(retryable("3"))
 if __name__=="__main__":unittest.main()

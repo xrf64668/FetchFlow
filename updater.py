@@ -10,7 +10,7 @@ RELEASES="https://github.com/aria2/aria2/releases"
 LATEST_PAGE=RELEASES+"/latest"
 OFFICIAL_SITE="https://aria2.github.io/"
 MAX_RESPONSE=8*1024*1024
-USER_AGENT="FetchFlow/1.4.2"
+USER_AGENT="FetchFlow/1.4.3"
 class UpdateCheckError(RuntimeError):pass
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self,req,fp,code,msg,headers,newurl):return None

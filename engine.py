@@ -124,14 +124,22 @@ class Engine:
     def status(self,gid):
         return self.call("tellStatus",gid,["status","totalLength","completedLength","downloadSpeed","connections","errorMessage","errorCode"])
     def close(self):
-        if self.proc.poll() is not None: return
-        try: self.call("shutdown")
-        except Exception: pass
-        try: self.proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            self.proc.terminate()
-            try: self.proc.wait(timeout=2)
-            except subprocess.TimeoutExpired: self.proc.kill(); self.proc.wait()
+        """Request fast aria2-native shutdown; allow time for checkpoint flush."""
+        started=time.monotonic();method="already-stopped"
+        if self.proc.poll() is None:
+            try:
+                self.call("forceShutdown");method="forceShutdown"
+            except Exception:
+                if self.proc.poll() is None:
+                    try:self.call("shutdown");method="shutdown"
+                    except Exception:method="RPC-unavailable"
+            try:self.proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                method="terminate";self.proc.terminate()
+                try:self.proc.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    method="kill";self.proc.kill();self.proc.wait(timeout=3)
+        return {"method":method,"elapsed":round(time.monotonic()-started,3),"returncode":self.proc.poll()}
 
 def load_state(path):
     try: return json.loads(path.read_text(encoding="utf-8"))
