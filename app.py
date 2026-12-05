@@ -40,44 +40,67 @@ def state_text(t):
     st=t["status"]
     if st=="active" and not t.get("speed") and time.monotonic()-t.get("stalled_at",time.monotonic())>12: return "等待连接 · 自动重试"
     return {"starting":"正在准备","waiting":"排队中","active":"下载中","paused":"已暂停","retrying":"连接中断 · 正在重试","complete":"已完成","error":"需要处理","stopped":"等待恢复"}.get(st,st)
-class AutoHidingTaskList(ctk.CTkScrollableFrame):
-    """Scrollbar visibility follows measured content rather than stale yview fractions."""
+class AutoHidingTaskList(ctk.CTkFrame):
+    """Explicit canvas geometry and conditional scrollbar, independent of CTkScrollableFrame."""
     def __init__(self,parent,**kwargs):
-        super().__init__(parent,**kwargs)
-        self.scrollbar_visible=False
-        self._visibility_job=None
-        self._scrollbar.grid_remove()
-        self._parent_canvas.configure(yscrollcommand=self._on_scroll)
+        super().__init__(parent,fg_color="transparent",corner_radius=0)
+        self.scrollbar_visible=False;self._visibility_job=None
+        self.grid_rowconfigure(0,weight=1);self.grid_columnconfigure(0,weight=1)
+        self._parent_canvas=tk.Canvas(self,highlightthickness=0,bd=0,bg=self._apply_appearance_mode(BG))
+        self._parent_canvas.grid(row=0,column=0,sticky="nsew")
+        self._scrollbar=ctk.CTkScrollbar(self,orientation="vertical",command=self._parent_canvas.yview,
+            fg_color=BG,button_color=BORDER,button_hover_color=("#C4C4CB","#55555D"),width=12)
+        self._scrollbar.grid(row=0,column=1,sticky="ns",padx=(8,0));self._scrollbar.grid_remove()
+        self._parent_canvas.configure(yscrollcommand=self._scrollbar.set)
+        self.content=ctk.CTkFrame(self._parent_canvas,fg_color=BG,corner_radius=0)
+        self.content.grid_columnconfigure(0,weight=1)
+        self._window=self._parent_canvas.create_window(0,0,window=self.content,anchor="nw")
         self._parent_canvas.bind("<Configure>",self._queue_visibility,add="+")
-        self.bind("<Configure>",self._queue_visibility,add="+")
+        self.content.bind("<Configure>",self._queue_visibility,add="+")
+        self._parent_canvas.bind_all("<MouseWheel>",self._wheel,add="+")
+        self._parent_canvas.bind_all("<Button-4>",self._wheel,add="+")
+        self._parent_canvas.bind_all("<Button-5>",self._wheel,add="+")
         self._queue_visibility()
-    def _on_scroll(self,first,last):
-        self._scrollbar.set(first,last)
-        self._queue_visibility()
+    def _set_appearance_mode(self,mode_string):
+        super()._set_appearance_mode(mode_string)
+        if hasattr(self,"_parent_canvas"):
+            try:self._parent_canvas.configure(bg=self._apply_appearance_mode(BG))
+            except tk.TclError:pass
+    def _wheel(self,event):
+        if not self.scrollbar_visible or not self.winfo_ismapped():return
+        try:
+            w=self.winfo_containing(event.x_root,event.y_root)
+            while w is not None and w is not self:w=getattr(w,"master",None)
+            if w is not self:return
+            n=getattr(event,"num",0)
+            delta=-1 if n==4 else 1 if n==5 else -int(event.delta/120) if abs(event.delta)>=120 else (-1 if event.delta>0 else 1 if event.delta<0 else 0)
+            if delta:self._parent_canvas.yview_scroll(delta,"units");return "break"
+        except tk.TclError:pass
     def _queue_visibility(self,event=None):
-        if self._visibility_job is None:
-            # Wait for geometry propagation after cards have been removed/added.
-            self._visibility_job=self.after(30,self._sync_visibility)
+        if self._visibility_job is not None:
+            try:self.after_cancel(self._visibility_job)
+            except tk.TclError:pass
+        # Root-owned timer survives child card destruction; recompute after geometry settles.
+        self._visibility_job=self._parent_canvas.after(30,self._sync_visibility)
     def _sync_visibility(self):
         self._visibility_job=None
         try:
             canvas=self._parent_canvas
-            viewport=canvas.winfo_height()
-            content=self.winfo_reqheight()
-            mapped=bool(self._parent_frame.winfo_ismapped())
-            overflow=mapped and viewport>1 and content>viewport+1
+            viewport=canvas.winfo_height();width=canvas.winfo_width()
+            content=max(1,self.content.winfo_reqheight())
+            overflow=bool(self.winfo_ismapped()) and viewport>1 and content>viewport+1
             if overflow!=self.scrollbar_visible:
                 if overflow:self._scrollbar.grid()
                 else:self._scrollbar.grid_remove()
                 self.scrollbar_visible=overflow
-                self._queue_visibility()
-            if mapped and viewport>1:
-                # Explicitly correct the region after a previously scrolled list shrinks.
-                region=(0,0,max(1,canvas.winfo_width()),max(1,content))
+            if viewport>1 and width>1:
+                target_width=max(1,width);target_height=max(1,content)
+                if int(float(canvas.itemcget(self._window,"width") or "0"))!=target_width or int(float(canvas.itemcget(self._window,"height") or "0"))!=target_height:
+                    canvas.itemconfigure(self._window,width=target_width,height=target_height)
+                region=(0,0,target_width,target_height)
                 current=tuple(int(float(x)) for x in canvas.tk.splitlist(canvas.cget("scrollregion")))
                 if current!=region:canvas.configure(scrollregion=region)
-                first,last=canvas.yview()
-                if not overflow and first>0:canvas.yview_moveto(0)
+                if not overflow:canvas.yview_moveto(0)
         except (tk.TclError,ValueError):pass
     def destroy(self):
         if self._visibility_job is not None:
@@ -184,7 +207,7 @@ class App:
         self.heading=label(head,"全部任务",26,TEXT,"bold",anchor="w");self.heading.grid(row=0,column=0,sticky="w")
         btn(head,"＋ 新建下载",self.new_download,True,width=130).grid(row=0,column=1,sticky="e")
         self.summary=label(main,"",13,MUTED,anchor="w");self.summary.grid(row=1,column=0,sticky="ew",padx=28,pady=(0,12))
-        self.list=AutoHidingTaskList(main,fg_color="transparent",corner_radius=0,scrollbar_button_color=BORDER);self.list.grid(row=2,column=0,sticky="nsew",padx=(20,20),pady=(0,10));self.list.grid_columnconfigure(0,weight=1)
+        self.list=AutoHidingTaskList(main,fg_color="transparent",corner_radius=0,scrollbar_button_color=BORDER);self.list.grid(row=2,column=0,sticky="nsew",padx=(20,20),pady=(0,10));self.list.content.grid_columnconfigure(0,weight=1)
         self.empty=ctk.CTkFrame(main,fg_color=CARD,corner_radius=16,border_width=1,border_color=BORDER)
         label(self.empty,"↓",42,BLUE,"bold").pack(pady=(35,8));label(self.empty,"暂无下载任务",18,TEXT,"bold").pack()
         label(self.empty,"点击新建下载，添加文件链接。",13,MUTED).pack(pady=(4,15));btn(self.empty,"新建下载",self.new_download,True,width=140).pack(pady=(0,35))
@@ -258,7 +281,7 @@ class App:
             if not self.list.grid_info():self.list.grid(row=2,column=0,sticky="nsew",padx=(20,20),pady=(0,10))
         elif self.list.grid_info():self.list.grid_remove()
         for i,t in enumerate(visible):
-            if t["id"] not in self.cards:self.cards[t["id"]]=TaskCard(self.list,self,t)
+            if t["id"] not in self.cards:self.cards[t["id"]]=TaskCard(self.list.content,self,t)
             card=self.cards[t["id"]];card.t=t
             if card.grid_info().get("row")!=i:card.grid(row=i,column=0,sticky="ew",padx=3,pady=(0,10))
             card.update_card()
@@ -449,7 +472,7 @@ if __name__=="__main__":
             report.update(ok=True,pause_resume_controls=True,log_viewer=True)
         except Exception as e:
             report.update(ok=False,error=repr(e),traceback=traceback.format_exc())
-            try:report["geometry"]={"canvas_h":app.list._parent_canvas.winfo_height(),"content_req_h":app.list.winfo_reqheight(),"content_h":app.list.winfo_height(),"yview":app.list._parent_canvas.yview(),"region":str(app.list._parent_canvas.cget("scrollregion")),"bar_visible":app.list.scrollbar_visible}
+            try:report["geometry"]={"canvas_h":app.list._parent_canvas.winfo_height(),"content_req_h":app.list.content.winfo_reqheight(),"content_h":app.list.content.winfo_height(),"yview":app.list._parent_canvas.yview(),"region":str(app.list._parent_canvas.cget("scrollregion")),"bar_visible":app.list.scrollbar_visible}
             except Exception:pass
         finally:
             Path(sys.argv[2]).write_text(json.dumps(report,indent=2),encoding="utf-8")

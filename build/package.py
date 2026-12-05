@@ -13,6 +13,10 @@ def main():
     cmd(sys.executable,"build/prepare.py")
     cmd(sys.executable,"build/icon.py")
     cmd(sys.executable,"-m","unittest","-v")
+    source_report=output/"source-ui-selftest.json"
+    try:cmd(sys.executable,"app.py","--ui-self-test",source_report)
+    finally:
+        if source_report.exists():print(source_report.read_text(encoding="utf-8"),flush=True)
     name="FetchFlow"
     args=[sys.executable,"-m","PyInstaller","--noconfirm","--clean","--windowed","--workpath",str(ROOT/".pyinstaller-work"),"--name",name,"--collect-data","certifi","--collect-data","customtkinter"]
     for p in sorted(BIN.iterdir()):
