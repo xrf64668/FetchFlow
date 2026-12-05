@@ -1,42 +1,77 @@
-"""Exercise the real packaged engine using a local HTTP server and hash."""
-import hashlib, json, tempfile, threading, time
+"""Real engine: pause, resume, restart, intermittent outage, byte integrity."""
+import hashlib,json,tempfile,threading,time,re
 from pathlib import Path
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from engine import Engine, find_engine
+from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+from engine import Engine,find_engine
+from tasks import Controller,new_task
+
 def run(report):
-    result={}; engine=None; server=None
-    payload=(b"FetchFlow runtime smoke test\n"*10000)
+    result={};engine=None;server=None
+    payload=(bytes(range(256))*32768)
+    control={"outage":False,"ranges":[],"unavailable":0}
     class Handler(BaseHTTPRequestHandler):
+        protocol_version="HTTP/1.1"
         def do_GET(self):
-            self.send_response(200); self.send_header("Content-Length",str(len(payload))); self.end_headers(); self.wfile.write(payload)
-        def log_message(self,*args): pass
+            if control["outage"]:
+                control["unavailable"]+=1;self.send_response(503);self.send_header("Content-Length","0");self.send_header("Connection","close");self.end_headers();self.close_connection=True;return
+            start=0;end=len(payload)-1
+            if self.headers.get("Range"):
+                m=re.fullmatch(r"bytes=(\d+)-(\d*)",self.headers["Range"])
+                if not m:self.send_error(416);return
+                start=int(m.group(1));end=min(end,int(m.group(2))) if m.group(2) else end
+                control["ranges"].append(start)
+                self.send_response(206);self.send_header("Content-Range",f"bytes {start}-{end}/{len(payload)}")
+            else:self.send_response(200)
+            self.send_header("Accept-Ranges","bytes");self.send_header("Content-Length",str(end-start+1));self.send_header("Connection","close");self.end_headers();self.close_connection=True
+            try:
+                for i in range(start,end+1,65536):
+                    if control["outage"]:break
+                    self.wfile.write(payload[i:min(i+65536,end+1)]);self.wfile.flush();time.sleep(.035)
+            except (BrokenPipeError,ConnectionResetError,OSError):pass
+        def log_message(self,*args):pass
+    def wait(c,predicate,seconds=40):
+        deadline=time.monotonic()+seconds
+        while time.monotonic()<deadline:
+            c.poll()
+            if predicate(): return
+            t=c.tasks[0]
+            if t["status"]=="error":raise RuntimeError(t.get("error"))
+            time.sleep(.15)
+        raise RuntimeError(f"Wait timed out: {c.tasks[0]}")
+    def start(exe,folder):
+        e=Engine(exe,folder);end=time.monotonic()+15
+        while not e.ready():
+            if time.monotonic()>end:e.close();raise RuntimeError("RPC startup timeout")
+            time.sleep(.2)
+        return e
     try:
         exe=find_engine()
-        if not exe: raise RuntimeError("Bundled aria2 not found")
+        if not exe:raise RuntimeError("Bundled aria2 not found")
         with tempfile.TemporaryDirectory() as folder:
-            server=ThreadingHTTPServer(("127.0.0.1",0),Handler)
-            threading.Thread(target=server.serve_forever,daemon=True).start()
-            engine=Engine(exe,folder)
-            end=time.monotonic()+15
-            while not engine.ready():
-                if time.monotonic()>end: raise RuntimeError("RPC startup timeout")
-                time.sleep(.2)
-            result["version"]=engine.call("getVersion")["version"]
-            gid=engine.add(dict(url=f"http://127.0.0.1:{server.server_port}/sample",directory=folder,name="sample.bin",threads=1))
-            end=time.monotonic()+30
-            while True:
-                status=engine.status(gid)
-                if status["status"]=="complete": break
-                if status["status"]=="error": raise RuntimeError(status.get("errorMessage"))
-                if time.monotonic()>end: raise RuntimeError("Download timeout")
-                time.sleep(.2)
+            server=ThreadingHTTPServer(("127.0.0.1",0),Handler);threading.Thread(target=server.serve_forever,daemon=True).start()
+            engine=start(exe,folder);result["version"]=engine.call("getVersion")["version"]
+            c=Controller();c.attach(engine);t=new_task(f"http://127.0.0.1:{server.server_port}/sample",folder,"sample.bin",1);c.add(t)
+            wait(c,lambda:t["done"]>=524288)
+            c.pause(t);wait(c,lambda:engine.status(t["gid"])["status"]=="paused")
+            result["pause"]=True;paused=t["done"];time.sleep(.4);c.poll();assert t["done"]==paused
+            c.resume(t);wait(c,lambda:t["done"]>paused)
+            result["resume"]=True
+            # Close an active task, then restore persisted state while server is unavailable.
+            engine.close();engine=None;c.detach();snapshot=c.tasks
+            assert (Path(folder)/"sample.bin.aria2").exists()
+            control["outage"]=True
+            engine=start(exe,folder);c=Controller(snapshot);c.attach(engine);t=c.tasks[0]
+            wait(c,lambda:control["unavailable"]>0,30)
+            result["restart_with_partial"]=True
+            time.sleep(1);control["outage"]=False
+            wait(c,lambda:t["status"]=="complete",60)
+            assert any(x>0 for x in control["ranges"]),control
             assert hashlib.sha256((Path(folder)/"sample.bin").read_bytes()).digest()==hashlib.sha256(payload).digest()
-            result["ok"]=True
-            engine.close(); engine=None
-    except Exception as e:
-        result.update(ok=False,error=str(e))
+            result.update(ok=True,network_recovery=True,range_resume=True,sha256=True)
+            engine.close();engine=None
+    except Exception as e:result.update(ok=False,error=str(e))
     finally:
-        if engine: engine.close()
-        if server: server.shutdown(); server.server_close()
+        if engine:engine.close()
+        if server:server.shutdown();server.server_close()
         Path(report).write_text(json.dumps(result,indent=2),encoding="utf-8")
     return 0 if result.get("ok") else 1

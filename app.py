@@ -1,252 +1,244 @@
-import os, sys, time, uuid, threading, queue, webbrowser, tkinter as tk
-from tkinter import ttk, filedialog, messagebox
+"""FetchFlow desktop UI — compact, macOS-inspired, cross-platform."""
+import os, sys, time, threading, queue, webbrowser, subprocess, tkinter as tk
+from tkinter import filedialog, messagebox
 from pathlib import Path
-import subprocess
-from engine import *
+from engine import Engine, find_engine, data_dir, load_state, save_state, human, eta, filename
+from tasks import Controller, new_task, target, safe_resume
 from updater import latest_release, needs_update, RELEASES
 
-BG="#f3f6fa"; WHITE="#ffffff"; TEXT="#17263a"; MUTED="#64748b"; BLUE="#176bd4"
-LABELS={"active":"下载中","waiting":"等待中","paused":"已暂停","complete":"已完成","error":"下载失败","removed":"已停止","stopped":"未启动","starting":"准备中"}
+if __name__=="__main__" and len(sys.argv)>2 and sys.argv[1]=="--self-test":
+    from selftest import run
+    sys.exit(run(sys.argv[2]))
+
+import customtkinter as ctk
+ctk.set_appearance_mode("System")
+ctk.set_default_color_theme("blue")
+BG=("#F5F5F7","#1B1B1F"); SIDE=("#ECECF0","#222226"); CARD=("#FFFFFF","#29292D")
+TEXT=("#1D1D1F","#F5F5F7"); MUTED=("#73737A","#A1A1AA"); BORDER=("#E3E3E8","#39393E")
+BLUE=("#007AFF","#0A84FF"); BLUEH=("#0068D9","#0877E6"); SOFT=("#E9F2FF","#243C5A")
+GREEN=("#20844B","#5DCE87"); ORANGE=("#B56A10","#FBBF62")
+FONT="Helvetica Neue" if sys.platform=="darwin" else "Segoe UI"
+def font(size=13,weight="normal"): return ctk.CTkFont(family=FONT,size=size,weight=weight)
+def label(parent,text="",size=13,color=TEXT,weight="normal",**kw):
+    return ctk.CTkLabel(parent,text=text,font=font(size,weight),text_color=color,**kw)
+def btn(parent,text,command,primary=False,**kw):
+    return ctk.CTkButton(parent,text=text,command=command,height=34,corner_radius=9,font=font(13,"bold"),
+        fg_color=BLUE if primary else ("#F0F0F3","#39393E"),hover_color=BLUEH if primary else ("#E1E1E7","#48484E"),
+        text_color="#FFFFFF" if primary else TEXT,**kw)
+def state_text(t):
+    st=t["status"]
+    if st=="active" and not t.get("speed") and time.monotonic()-t.get("stalled_at",time.monotonic())>12: return "等待连接 · 自动重试"
+    return {"starting":"正在准备","waiting":"排队中","active":"下载中","paused":"已暂停","retrying":"连接中断 · 正在重试","complete":"已完成","error":"需要处理","stopped":"等待恢复"}.get(st,st)
+class TaskCard(ctk.CTkFrame):
+    def __init__(self,parent,app,task):
+        super().__init__(parent,fg_color=CARD,border_width=1,border_color=BORDER,corner_radius=15)
+        self.app=app; self.t=task; self.grid_columnconfigure(0,weight=1)
+        top=ctk.CTkFrame(self,fg_color="transparent"); top.grid(row=0,column=0,columnspan=2,sticky="ew",padx=18,pady=(12,4)); top.grid_columnconfigure(1,weight=1)
+        icon=ctk.CTkFrame(top,width=40,height=44,fg_color=SOFT,corner_radius=11); icon.grid(row=0,column=0,rowspan=2,padx=(0,12),sticky="ns"); icon.grid_propagate(False)
+        label(icon,"↓",22,BLUE,"bold").place(relx=.5,rely=.5,anchor="center")
+        self.title=label(top,"",15,TEXT,"bold",anchor="w");self.title.grid(row=0,column=1,sticky="ew")
+        self.meta=label(top,"",12,MUTED,anchor="w"); self.meta.grid(row=1,column=1,sticky="ew")
+        self.status=label(top,"",12,BLUE,"bold",anchor="e");self.status.grid(row=0,column=2,sticky="e",padx=(8,0))
+        self.percent=label(top,"",13,TEXT,"bold",anchor="e");self.percent.grid(row=1,column=2,sticky="e")
+        self.progress=ctk.CTkProgressBar(self,height=7,corner_radius=4,fg_color=BORDER,progress_color=BLUE);self.progress.grid(row=1,column=0,columnspan=2,sticky="ew",padx=18,pady=(7,7))
+        bottom=ctk.CTkFrame(self,fg_color="transparent");bottom.grid(row=2,column=0,columnspan=2,sticky="ew",padx=18,pady=(0,12));bottom.grid_columnconfigure(0,weight=1)
+        self.detail=label(bottom,"",12,MUTED,anchor="w");self.detail.grid(row=0,column=0,sticky="w")
+        self.action=btn(bottom,"暂停",lambda:app.toggle(task),width=80);self.action.grid(row=0,column=1,padx=(8,6))
+        self.folder=btn(bottom,"目录",lambda:app.open_folder(task),width=60);self.folder.grid(row=0,column=2)
+        self.remove=btn(bottom,"移除",lambda:app.remove(task),width=60);self.remove.grid(row=0,column=3,padx=(6,0))
+        self.error=label(self,"",11,ORANGE,anchor="w",justify="left",wraplength=530)
+        self.update_card()
+    def update_card(self):
+        t=self.t; st=t["status"]; done=t.get("done",0); total=t.get("total",0); speed=t.get("speed",0)
+        percent=100 if st=="complete" else min(100,done*100/total) if total else 0
+        n=t["name"]; self.title.configure(text=n if len(n)<=68 else n[:39]+"…"+n[-23:])
+        self.meta.configure(text=f"{human(done)} / {human(total) if total else '未知大小'}")
+        self.status.configure(text=state_text(t),text_color=GREEN if st=="complete" else ORANGE if st in ("error","retrying","paused") else BLUE)
+        self.percent.configure(text=f"{percent:.1f}%")
+        self.progress.set(percent/100); self.progress.configure(progress_color=GREEN if st=="complete" else ("#9C9CA4","#666670") if st=="paused" else BLUE)
+        if st=="active":
+            detail=f"{human(speed,True)}  ·  剩余 {eta((total-done)/speed if total and speed else None)}  ·  {t.get('conn',0)} 个连接"
+        elif st=="retrying": detail=f"自动重试 · {max(0,int(t.get('retry_at',0)-time.monotonic()))} 秒后"
+        elif st=="paused": detail="已保留下载进度"
+        elif st=="complete": detail="下载完成"
+        elif st=="error": detail="点击继续重试"
+        else: detail="等待内核或下载连接"
+        self.detail.configure(text=detail)
+        self.action.configure(text="继续" if t.get("intent")!="run" or st=="paused" else "暂停",state="disabled" if st=="complete" else "normal",
+                              fg_color=BLUE if st in ("paused","error") else ("#F0F0F3","#39393E"),text_color="#FFFFFF" if st in ("paused","error") else TEXT)
+        err=t.get("error","")
+        if err and st in ("error","retrying"):
+            self.error.configure(text=err[:240]);self.error.grid(row=3,column=0,columnspan=2,sticky="ew",padx=18,pady=(0,10))
+        else:self.error.grid_remove()
 
 class App:
     def __init__(self,root):
-        self.root=root; root.title("FetchFlow 1.1 · 多线程下载器"); root.geometry("1050x650"); root.minsize(760,550); root.configure(bg=BG)
-        self.store=data_dir(); self.statefile=self.store/"tasks.json"; state=load_state(self.statefile)
-        self.tasks=state.get("tasks",[]); self.engine=None; self.engine_ready=False; self.poll_errors=0
-        for t in self.tasks:
-            t.update(gid=None,speed=0,conn=0)
-            if t.get("status") in ("active","waiting","starting"): t["status"]="stopped"
-        self.url=tk.StringVar(); self.dest=tk.StringVar(value=state.get("directory",str(Path.home()/"Downloads")))
-        self.name=tk.StringVar(); self.threads=tk.StringVar(value=str(state.get("threads",16)))
-        self.custom="" if getattr(sys,"frozen",False) else state.get("engine",""); self.engine_version=""; self.update_queue=queue.Queue(); self.checking_update=False; self.engine_label=tk.StringVar(value="内核检测中"); self.status_text=tk.StringVar(value="准备就绪")
-        self.selected_info=tk.StringVar(value="选择一条任务查看详细信息")
-        self.style(); self.build(); self.refresh(); root.protocol("WM_DELETE_WINDOW",self.close)
-        root.after(80,self.start_engine); root.after(1000,self.poll)
-
-    def style(self):
-        s=ttk.Style(); s.theme_use("clam")
-        s.configure(".",font=("TkDefaultFont",10),background=BG,foreground=TEXT)
-        s.configure("TFrame",background=BG); s.configure("Card.TFrame",background=WHITE)
-        s.configure("TLabel",background=BG,foreground=TEXT); s.configure("Card.TLabel",background=WHITE)
-        s.configure("Muted.TLabel",background=BG,foreground=MUTED)
-        s.configure("TButton",padding=(12,8),borderwidth=0)
-        s.configure("Primary.TButton",background=BLUE,foreground="white",padding=(18,10))
-        s.map("Primary.TButton",background=[("active","#125bb6"),("disabled","#94a3b8")],foreground=[("disabled","white")])
-        s.configure("TEntry",padding=8,fieldbackground=WHITE); s.configure("Treeview",rowheight=38,background=WHITE,fieldbackground=WHITE,borderwidth=0)
-        s.configure("Treeview.Heading",padding=8,background="#e9eff6",foreground=MUTED)
-        s.map("Treeview",background=[("selected","#dcecff")],foreground=[("selected",TEXT)])
-        s.configure("Horizontal.TProgressbar",background=BLUE,troughcolor="#e1e8f0",borderwidth=0,thickness=8)
+        self.root=root; root.title("FetchFlow"); root.geometry("1120x720");root.minsize(880,580); root.configure(fg_color=BG)
+        self.store=data_dir(); self.statefile=self.store/"tasks.json"; self.state=load_state(self.statefile)
+        self.controller=Controller(self.state.get("tasks",[])); self.engine=None; self.ready=False; self.version=""; self.failed=0;self.start_at=0
+        self.filter="all";self.cards={};self.update_queue=queue.Queue();self.checking=False;self.dialog=None
+        self.directory=self.state.get("directory",str(Path.home()/"Downloads"));self.threads=self.state.get("threads",16)
+        self.build();root.protocol("WM_DELETE_WINDOW",self.close);root.after(100,self.start_engine);root.after(1000,self.poll)
     def build(self):
-        outer=ttk.Frame(self.root,padding=22); outer.pack(fill="both",expand=True)
-        top=ttk.Frame(outer); top.pack(fill="x",pady=(0,16))
-        ttk.Label(top,text="FetchFlow",font=("TkDefaultFont",22,"bold")).pack(side="left")
-        ttk.Button(top,text="检查内核更新",command=self.check_update).pack(side="right")
-        if not getattr(sys,"frozen",False): ttk.Button(top,text="内核设置",command=self.select_engine).pack(side="right",padx=3)
-        ttk.Label(top,textvariable=self.engine_label,style="Muted.TLabel").pack(side="right",padx=10)
-        form=ttk.Frame(outer,style="Card.TFrame",padding=16); form.pack(fill="x")
-        form.columnconfigure(1,weight=1)
-        ttk.Label(form,text="下载链接",style="Card.TLabel").grid(row=0,column=0,sticky="w",padx=(0,12),pady=4)
-        entry=ttk.Entry(form,textvariable=self.url); entry.grid(row=0,column=1,sticky="ew",pady=4)
-        entry.bind("<Return>",lambda _:self.add())
-        ttk.Button(form,text="粘贴链接",command=self.paste).grid(row=0,column=2,padx=(10,0),pady=4,sticky="ew")
-        ttk.Label(form,text="保存目录",style="Card.TLabel").grid(row=1,column=0,sticky="w")
-        ttk.Entry(form,textvariable=self.dest).grid(row=1,column=1,sticky="ew",pady=4)
-        ttk.Button(form,text="选择目录",command=self.choose_dir).grid(row=1,column=2,padx=(10,0),sticky="ew")
-        ttk.Label(form,text="文件名",style="Card.TLabel").grid(row=2,column=0,sticky="w")
-        ttk.Entry(form,textvariable=self.name).grid(row=2,column=1,sticky="ew",pady=4)
-        ttk.Label(form,text="留空则自动识别",style="Card.TLabel",foreground=MUTED).grid(row=2,column=2,padx=10)
-        row=ttk.Frame(form,style="Card.TFrame"); row.grid(row=3,column=0,columnspan=3,sticky="ew",pady=(8,0))
-        ttk.Label(row,text="单任务连接数",style="Card.TLabel").pack(side="left")
-        ttk.Combobox(row,textvariable=self.threads,values=["1","2","4","8","16"],state="readonly",width=5).pack(side="left",padx=9)
-        ttk.Label(row,text="自动重试 · 断点续传",style="Card.TLabel",foreground=MUTED).pack(side="left",padx=6)
-        ttk.Button(row,text="＋ 开始下载",style="Primary.TButton",command=self.add).pack(side="right")
-        actions=ttk.Frame(outer); actions.pack(fill="x",pady=(16,8))
-        ttk.Label(actions,text="下载任务",font=("TkDefaultFont",15,"bold")).pack(side="left")
-        for label,cmd in [("打开目录",self.open_dir),("移除记录",self.remove),("继续",self.resume),("暂停",self.pause)]:
-            ttk.Button(actions,text=label,command=cmd).pack(side="right",padx=2)
-        table=ttk.Frame(outer); table.pack(fill="both",expand=True)
-        cols=("name","status","progress","size","speed","eta","conn")
-        self.tree=ttk.Treeview(table,columns=cols,show="headings",selectmode="browse")
-        for c,label,w in zip(cols,["文件","状态","进度","已下载 / 总大小","速度","剩余时间","连接"],[240,85,85,170,100,90,55]):
-            self.tree.heading(c,text=label); self.tree.column(c,width=w,minwidth=45,stretch=c in ("name","size"),anchor="w")
-        bar=ttk.Scrollbar(table,orient="vertical",command=self.tree.yview); self.tree.configure(yscrollcommand=bar.set)
-        self.tree.pack(side="left",fill="both",expand=True); bar.pack(side="right",fill="y")
-        self.tree.bind("<<TreeviewSelect>>",lambda e:self.details())
-        self.tree.bind("<Double-1>",lambda e:self.open_dir())
-        detail=ttk.Frame(outer,style="Card.TFrame",padding=12); detail.pack(fill="x",pady=(10,0))
-        ttk.Label(detail,textvariable=self.selected_info,style="Card.TLabel",wraplength=920).pack(anchor="w")
-        self.pb=ttk.Progressbar(detail,mode="determinate",maximum=100); self.pb.pack(fill="x",pady=(7,0))
-        ttk.Label(outer,textvariable=self.status_text,style="Muted.TLabel").pack(anchor="w",pady=(9,0))
-    def paste(self):
-        try: self.url.set(self.root.clipboard_get().strip())
-        except tk.TclError: pass
-    def choose_dir(self):
-        p=filedialog.askdirectory(initialdir=self.dest.get() if Path(self.dest.get()).is_dir() else str(Path.home()))
-        if p: self.dest.set(p); self.persist()
+        r=self.root;r.grid_columnconfigure(1,weight=1);r.grid_rowconfigure(0,weight=1)
+        side=ctk.CTkFrame(r,fg_color=SIDE,corner_radius=0,width=204);side.grid(row=0,column=0,sticky="ns");side.grid_propagate(False)
+        side.grid_columnconfigure(0,weight=1);side.grid_rowconfigure(7,weight=1)
+        brand=ctk.CTkFrame(side,fg_color="transparent");brand.grid(row=0,column=0,sticky="ew",padx=18,pady=(26,30))
+        label(brand,"FetchFlow",22,TEXT,"bold").pack(anchor="w")
+        label(brand,"下载管理器",12,MUTED).pack(anchor="w")
+        label(side,"资料库",11,MUTED,"bold").grid(row=1,column=0,sticky="w",padx=20,pady=(0,8))
+        self.nav={}
+        for i,(key,name) in enumerate([("all","全部任务"),("running","下载中"),("paused","已暂停"),("complete","已完成"),("error","需要处理")]):
+            b=ctk.CTkButton(side,text=name,command=lambda k=key:self.switch(k),anchor="w",height=39,corner_radius=8,font=font(13,"bold"),fg_color="transparent",hover_color=("#DDDEE4","#34343A"),text_color=TEXT)
+            b.grid(row=i+2,column=0,sticky="ew",padx=12,pady=2);self.nav[key]=b
+        self.engine_label=label(side,"内核启动中",12,MUTED,anchor="w");self.engine_label.grid(row=8,column=0,sticky="ew",padx=18,pady=(8,4))
+        btn(side,"检查内核更新",self.check_update,width=160).grid(row=9,column=0,padx=14,pady=(0,9),sticky="ew")
+        label(side,"v1.2.0",11,MUTED).grid(row=10,column=0,pady=(0,18))
+        main=ctk.CTkFrame(r,fg_color=BG,corner_radius=0);main.grid(row=0,column=1,sticky="nsew");main.grid_columnconfigure(0,weight=1);main.grid_rowconfigure(2,weight=1)
+        head=ctk.CTkFrame(main,fg_color="transparent");head.grid(row=0,column=0,sticky="ew",padx=26,pady=(25,12));head.grid_columnconfigure(0,weight=1)
+        self.heading=label(head,"全部任务",26,TEXT,"bold",anchor="w");self.heading.grid(row=0,column=0,sticky="w")
+        btn(head,"＋ 新建下载",self.new_download,True,width=130).grid(row=0,column=1,sticky="e")
+        self.summary=label(main,"",13,MUTED,anchor="w");self.summary.grid(row=1,column=0,sticky="ew",padx=28,pady=(0,12))
+        self.list=ctk.CTkScrollableFrame(main,fg_color="transparent",corner_radius=0,scrollbar_button_color=BORDER);self.list.grid(row=2,column=0,sticky="nsew",padx=(20,20),pady=(0,10));self.list.grid_columnconfigure(0,weight=1)
+        self.empty=ctk.CTkFrame(self.list,fg_color=CARD,corner_radius=16,border_width=1,border_color=BORDER)
+        label(self.empty,"↓",42,BLUE,"bold").pack(pady=(35,8));label(self.empty,"暂无下载任务",18,TEXT,"bold").pack()
+        label(self.empty,"点击新建下载，添加文件链接。",13,MUTED).pack(pady=(4,15));btn(self.empty,"新建下载",self.new_download,True,width=140).pack(pady=(0,35))
+        self.footer=label(main,"准备就绪",12,MUTED,anchor="w");self.footer.grid(row=3,column=0,sticky="ew",padx=28,pady=(0,13))
+        self.root.bind("<Command-n>" if sys.platform=="darwin" else "<Control-n>",lambda e:self.new_download())
+        self.switch("all")
     def persist(self):
-        try: save_state(self.statefile,{"tasks":self.tasks,"directory":self.dest.get(),"threads":int(self.threads.get()),"engine":self.custom})
-        except Exception as e: self.status_text.set("保存记录失败："+str(e))
+        try:save_state(self.statefile,dict(tasks=self.controller.tasks,directory=self.directory,threads=self.threads))
+        except Exception as e:self.footer.configure(text="保存记录失败："+str(e))
     def start_engine(self):
-        executable=find_engine(self.custom)
-        if not executable:
-            self.engine_label.set("未找到 aria2 内核")
-            self.status_text.set("安装包内核缺失，请重新安装软件" if getattr(sys,"frozen",False) else "开发模式：请选择 aria2c / aria2c.exe")
-            return
-        try: self.engine=Engine(executable,self.store); self.engine_label.set("内核启动中"); self.start_deadline=time.monotonic()+8; self.check_ready()
-        except Exception as e: self.engine_label.set("内核启动失败"); self.status_text.set(str(e))
+        try:
+            exe=find_engine()
+            if not exe:raise RuntimeError("未找到内置 aria2，请重新安装 FetchFlow")
+            self.engine=Engine(exe,self.store);self.start_at=time.monotonic();self.ready=False;self.engine_label.configure(text="内核启动中");self.root.after(200,self.check_ready)
+        except Exception as e:self.engine_label.configure(text="内核不可用",text_color=ORANGE);self.footer.configure(text=str(e))
     def check_ready(self):
+        if not self.engine:return
         try:
-            if self.engine and self.engine.ready():
-                self.engine_version=self.engine.call("getVersion").get("version","未知"); self.engine_ready=True; self.engine_label.set("● aria2 "+self.engine_version); self.status_text.set("准备就绪 · 最多同时下载 3 个任务"); return
-            if time.monotonic()<self.start_deadline: self.root.after(200,self.check_ready); return
-            raise RuntimeError("内核连接超时")
-        except Exception as e:
-            self.engine_label.set("内核不可用"); self.status_text.set(str(e))
-    def check_update(self):
-        if self.checking_update: return
-        if not self.engine_version:
-            messagebox.showinfo("检查内核更新","请先等待内核启动。"); return
-        self.checking_update=True
-        self.status_text.set("正在查询 aria2 官方稳定版本…")
-        def worker():
-            try: self.update_queue.put((True,latest_release()))
-            except Exception as e: self.update_queue.put((False,str(e)))
-        threading.Thread(target=worker,daemon=True).start()
-        self.root.after(200,self.update_result)
-    def update_result(self):
-        try: success,result=self.update_queue.get_nowait()
-        except queue.Empty:
-            self.root.after(200,self.update_result); return
-        self.checking_update=False
-        if not success:
-            self.status_text.set("内核更新检查失败")
-            messagebox.showwarning("检查更新失败","无法查询官方版本，请检查网络后重试。\n"+result); return
-        old=self.engine_version
-        if needs_update(old,result):
-            self.status_text.set(f"发现 aria2 {result} 可更新")
-            if messagebox.askyesno("发现新版本",f"当前内核：{old}\n官方最新：{result}\n\n请使用包含新版内核的 FetchFlow 安装包更新。是否打开官方发布页面查看详情？"):
-                webbrowser.open(RELEASES)
-        else:
-            self.status_text.set(f"aria2 {old} · 无可用稳定版更新")
-            messagebox.showinfo("内核版本",f"当前内核：{old}\n官方最新：{result}\n无需更新。")
-    def select_engine(self):
-        if any(t.get("status") in ("active","waiting","paused","starting") and t.get("gid") for t in self.tasks):
-            messagebox.showinfo("内核设置","请先完成任务，或退出应用后重新设置内核。"); return
-        path=filedialog.askopenfilename(title="选择 aria2c 或 aria2c.exe")
-        if not path: return
-        if not find_engine(path): messagebox.showerror("无效内核","所选文件不可执行"); return
-        self.custom=path; self.persist()
-        if self.engine: self.engine.close()
-        self.engine_ready=False; self.start_engine()
-    def add(self):
-        try:
-            url=validate_url(self.url.get().strip())
-            folder=Path(self.dest.get()).expanduser().resolve()
-            if not folder.is_dir(): raise ValueError("请选择存在的保存目录")
-            name=self.name.get().strip() or filename(url); validate_name(name)
-            threads=int(self.threads.get())
-            if threads not in (1,2,4,8,16): raise ValueError("连接数无效")
-            target=folder/name
-            if any(os.path.normcase(str(Path(t["directory"])/t["name"]))==os.path.normcase(str(target)) for t in self.tasks):
-                raise ValueError("同名任务已存在，请选择原任务继续，或修改文件名")
-            if target.exists() and not Path(str(target)+".aria2").exists():
-                raise ValueError("目标文件已存在。为防止覆盖，请修改文件名")
-            if target.exists() or Path(str(target)+".aria2").exists():
-                if not messagebox.askyesno("断点续传","检测到已有部分文件。请确认它来自同一个下载链接，是否继续？"): return
-            if not self.engine_ready: raise ValueError("aria2 内核未连接，请先配置内核")
-            t=dict(id=uuid.uuid4().hex,url=url,directory=str(folder),name=name,threads=threads,status="starting",gid=None,total=0,done=0,speed=0,conn=0,error="")
-            self.tasks.append(t); self.launch(t); self.url.set(""); self.name.set(""); self.persist(); self.refresh(); self.tree.selection_set(t["id"])
-        except Exception as e: messagebox.showerror("无法添加",str(e))
-    def launch(self,t):
-        target=Path(t["directory"])/t["name"]
-        if not Path(t["directory"]).is_dir(): t.update(status="error",error="保存目录不存在"); return
-        if target.exists() and not Path(str(target)+".aria2").exists():
-            t.update(status="error",error="目标文件存在但无 aria2 控制文件，为避免覆盖已停止"); return
-        try:
-            t["gid"]=self.engine.add(t); t.update(status="waiting",speed=0,conn=0,error="")
-        except Exception as e: t.update(status="error",error=str(e),gid=None)
-    def selected(self):
-        sel=self.tree.selection()
-        return next((t for t in self.tasks if sel and t["id"]==sel[0]),None)
-    def pause(self):
-        t=self.selected()
-        if not t or t["status"] not in ("active","waiting"): return
-        try: self.engine.call("pause",t["gid"]); t.update(status="paused",speed=0,conn=0); self.persist(); self.refresh()
-        except Exception as e: messagebox.showerror("暂停失败",str(e))
-    def resume(self):
-        t=self.selected()
-        if not t or t["status"]=="complete": return
-        if not self.engine_ready: messagebox.showerror("内核不可用","请先启动 aria2 内核"); return
-        try:
-            if t["status"]=="paused" and t.get("gid"):
-                self.engine.call("unpause",t["gid"]); t["status"]="waiting"
-            elif t["status"] in ("error","stopped","removed","paused"):
-                if t.get("gid"):
-                    try: self.engine.call("removeDownloadResult",t["gid"])
-                    except Exception: pass
-                t["gid"]=None; self.launch(t)
-            self.persist(); self.refresh()
-        except Exception as e: messagebox.showerror("继续失败",str(e))
-    def remove(self):
-        t=self.selected()
-        if not t: return
-        if t.get("gid") and t["status"] in ("active","waiting","paused","starting"):
-            messagebox.showinfo("移除任务","当前任务仍由 aria2 管理。请先完成任务，或关闭程序后重新打开，再移除记录。"); return
-        if not messagebox.askyesno("移除任务","仅移除任务记录，不删除下载文件。确认？"): return
-        try:
-            if t.get("gid") and self.engine_ready:
-                try: self.engine.call("removeDownloadResult",t["gid"])
-                except Exception: pass
-            self.tasks.remove(t); self.tree.delete(t["id"]); self.persist(); self.refresh()
-        except Exception as e: messagebox.showerror("移除失败",str(e))
-    def open_dir(self):
-        t=self.selected(); p=Path(t["directory"] if t else self.dest.get())
-        try:
-            if sys.platform=="win32": os.startfile(str(p))
-            else: subprocess.Popen(["open" if sys.platform=="darwin" else "xdg-open",str(p)])
-        except Exception as e: messagebox.showerror("打开失败",str(e))
+            if self.engine.ready():
+                self.version=self.engine.call("getVersion")["version"];self.ready=True;self.failed=0;self.controller.attach(self.engine)
+                self.engine_label.configure(text="● aria2 "+self.version,text_color=GREEN);self.footer.configure(text="已连接 · 自动恢复未完成任务");return
+            if time.monotonic()-self.start_at<10:self.root.after(250,self.check_ready);return
+            raise RuntimeError("aria2 启动超时")
+        except Exception as e:self.footer.configure(text=str(e));self.engine_label.configure(text="内核不可用",text_color=ORANGE)
     def poll(self):
-        if self.engine_ready:
-            changed=False; failures=0
-            for t in self.tasks:
-                if not t.get("gid") or t["status"] in ("complete","error","removed"): continue
-                try:
-                    s=self.engine.status(t["gid"])
-                    t.update(status=s["status"],total=int(s.get("totalLength",0)),done=int(s.get("completedLength",0)),speed=int(s.get("downloadSpeed",0)),conn=int(s.get("connections",0)),error=s.get("errorMessage",""))
-                    changed=True
-                except Exception: failures+=1
-            self.poll_errors=self.poll_errors+1 if failures else 0
-            if self.engine.proc.poll() is not None or self.poll_errors>=5:
-                self.engine_ready=False; self.engine_label.set("内核已断开")
-                for t in self.tasks:
-                    if t["status"] in ("active","waiting","paused","starting"): t.update(status="stopped",gid=None,speed=0,conn=0)
-                self.status_text.set("内核已断开，请重启程序后继续任务"); changed=True
-            if changed: self.persist()
-        self.refresh(); self.root.after(1000,self.poll)
+        if self.ready:
+            before=[(t.get("status"),t.get("done"),t.get("gid")) for t in self.controller.tasks]
+            try:self.controller.poll();self.failed=0
+            except Exception:self.failed+=1
+            if self.engine.proc.poll() is not None or self.failed>=5:
+                self.ready=False;self.controller.detach();self.engine.close();self.engine=None;self.footer.configure(text="内核重新连接中…");self.persist();self.root.after(1000,self.start_engine)
+            elif before!=[(t.get("status"),t.get("done"),t.get("gid")) for t in self.controller.tasks]:self.persist()
+        self.refresh();self.root.after(1000,self.poll)
+    def switch(self,key):
+        self.filter=key;self.refresh()
     def refresh(self):
-        for t in self.tasks:
-            total=t.get("total",0); done=t.get("done",0); speed=t.get("speed",0); status=t["status"]
-            pct=100 if status=="complete" else min(100,done*100/total) if total else 0
-            vals=(t["name"],LABELS.get(status,status),f"{pct:.1f}%",human(done)+" / "+(human(total) if total else "—"),human(speed,True) if status=="active" else "—",eta((total-done)/speed if speed and total and status=="active" else None),str(t.get("conn",0)) if status=="active" else "—")
-            if self.tree.exists(t["id"]): self.tree.item(t["id"],values=vals)
-            else: self.tree.insert("","end",iid=t["id"],values=vals)
-        self.details()
-    def details(self):
-        t=self.selected()
-        if not t: self.selected_info.set("选择一条任务查看详细信息"); self.pb["value"]=0; return
-        total=t.get("total",0); done=t.get("done",0)
-        self.pb["value"]=100 if t["status"]=="complete" else min(100,done*100/total) if total else 0
-        self.selected_info.set(str(Path(t["directory"])/t["name"])+(f"  ·  {t['error']}" if t.get("error") else ""))
+        counts={"all":len(self.controller.tasks),"running":0,"paused":0,"complete":0,"error":0}
+        speed=0
+        for t in self.controller.tasks:
+            k="running" if t.get("intent")=="run" else t["status"]
+            if k in counts:counts[k]+=1
+            speed+=t.get("speed",0)
+        names={"all":"全部任务","running":"下载中","paused":"已暂停","complete":"已完成","error":"需要处理"}
+        for k,b in self.nav.items():b.configure(text=f"{names[k]}  {counts[k]}",fg_color=SOFT if k==self.filter else "transparent",text_color=BLUE if k==self.filter else TEXT)
+        self.heading.configure(text=names[self.filter]);self.summary.configure(text=f"{counts['all']} 个任务  ·  {counts['running']} 个正在传输  ·  总速度 {human(speed,True)}")
+        visible=[]
+        for t in self.controller.tasks:
+            k="running" if t.get("intent")=="run" else t["status"]
+            if self.filter=="all" or self.filter==k:visible.append(t)
+        ids={t["id"] for t in visible}
+        for key in list(self.cards):
+            if key not in ids:self.cards.pop(key).destroy()
+        self.empty.grid_remove()
+        for i,t in enumerate(visible):
+            if t["id"] not in self.cards:self.cards[t["id"]]=TaskCard(self.list,self,t)
+            self.cards[t["id"]].grid(row=i,column=0,sticky="ew",padx=3,pady=(0,10));self.cards[t["id"]].update_card()
+        if not visible:self.empty.grid(row=0,column=0,sticky="ew",padx=3,pady=(5,0))
+    def new_download(self):
+        if self.dialog and self.dialog.winfo_exists():self.dialog.focus_force();return
+        d=ctk.CTkToplevel(self.root);self.dialog=d;d.title("新建下载");d.geometry("560x385");d.resizable(False,False);d.configure(fg_color=CARD);d.transient(self.root);d.grab_set()
+        pad=ctk.CTkFrame(d,fg_color="transparent");pad.pack(fill="both",expand=True,padx=28,pady=22);pad.grid_columnconfigure(0,weight=1)
+        label(pad,"新建下载",23,TEXT,"bold",anchor="w").grid(row=0,column=0,columnspan=2,sticky="w",pady=(0,12))
+        label(pad,"文件链接",12,MUTED,anchor="w").grid(row=1,column=0,sticky="w")
+        u=ctk.CTkEntry(pad,placeholder_text="https://…",height=38,corner_radius=9,border_width=1,border_color=BORDER);u.grid(row=2,column=0,sticky="ew",pady=(3,10))
+        def paste():
+            try:u.delete(0,"end");u.insert(0,self.root.clipboard_get().strip())
+            except tk.TclError:pass
+        btn(pad,"粘贴",paste,width=70).grid(row=2,column=1,padx=(8,0),pady=(3,10))
+        label(pad,"保存目录",12,MUTED,anchor="w").grid(row=3,column=0,sticky="w")
+        f=ctk.CTkEntry(pad,height=38,corner_radius=9,border_width=1,border_color=BORDER);f.insert(0,self.directory);f.grid(row=4,column=0,sticky="ew",pady=(3,10))
+        def choose():
+            p=filedialog.askdirectory(parent=d,initialdir=f.get())
+            if p:f.delete(0,"end");f.insert(0,p)
+        btn(pad,"选择",choose,width=70).grid(row=4,column=1,padx=(8,0),pady=(3,10))
+        label(pad,"文件名（留空自动识别）",12,MUTED,anchor="w").grid(row=5,column=0,sticky="w")
+        n=ctk.CTkEntry(pad,height=36,corner_radius=9,border_width=1,border_color=BORDER,placeholder_text="自动识别");n.grid(row=6,column=0,columnspan=2,sticky="ew",pady=(3,12))
+        row=ctk.CTkFrame(pad,fg_color="transparent");row.grid(row=7,column=0,columnspan=2,sticky="ew")
+        label(row,"连接数",13).pack(side="left")
+        threads=ctk.CTkOptionMenu(row,values=["1","2","4","8","16"],width=70,fg_color=SOFT,button_color=BLUE,text_color=TEXT);threads.set(str(self.threads));threads.pack(side="left",padx=8)
+        def submit():
+            try:
+                t=new_task(u.get(),f.get(),n.get(),threads.get())
+                if Path(str(target(t))+".aria2").exists() and not messagebox.askyesno("继续已有下载","发现断点记录，确认来自同一个链接？",parent=d):return
+                self.controller.add(t);self.directory=t["directory"];self.threads=t["threads"];self.persist();d.destroy();self.switch("all")
+            except Exception as e:messagebox.showerror("无法添加",str(e),parent=d)
+        btn(row,"开始下载",submit,True,width=110).pack(side="right");d.bind("<Return>",lambda e:submit());u.focus_set()
+    def toggle(self,t):
+        try:
+            if t.get("intent")=="run" and t["status"]!="paused":self.controller.pause(t)
+            else:self.controller.resume(t)
+            self.persist();self.refresh()
+        except Exception as e:messagebox.showerror("操作失败",str(e))
+    def open_folder(self,t):
+        p=t["directory"]
+        try:
+            if sys.platform=="win32":os.startfile(p)
+            else:subprocess.Popen(["open" if sys.platform=="darwin" else "xdg-open",p])
+        except Exception as e:messagebox.showerror("打开失败",str(e))
+    def remove(self,t):
+        if t.get("gid") and t["status"]!="complete":
+            messagebox.showinfo("移除任务","为了保留断点，请先暂停任务并退出软件，再重新启动后移除。");return
+        if messagebox.askyesno("移除任务","仅移除任务记录，不删除下载文件。"):
+            self.controller.forget_gid(t);self.controller.tasks.remove(t);self.persist();self.refresh()
+    def check_update(self):
+        if self.checking:return
+        if not self.version:messagebox.showinfo("内核","请等待内核启动。");return
+        self.checking=True;self.footer.configure(text="检查官方 aria2 版本中…")
+        def work():
+            try:self.update_queue.put((True,latest_release()))
+            except Exception as e:self.update_queue.put((False,str(e)))
+        threading.Thread(target=work,daemon=True).start();self.root.after(200,self.update_result)
+    def update_result(self):
+        try:ok,result=self.update_queue.get_nowait()
+        except queue.Empty:self.root.after(200,self.update_result);return
+        self.checking=False;self.footer.configure(text="内核已连接" if self.ready else "内核未连接")
+        if not ok:messagebox.showwarning("检查失败",result);return
+        if needs_update(self.version,result):
+            if messagebox.askyesno("发现新版",f"当前 {self.version} · 最新 {result}\n请使用新版 FetchFlow 更新内核。打开官方发布页面？"):webbrowser.open(RELEASES)
+        else:messagebox.showinfo("已是最新版本",f"当前版本：{self.version}\n官方稳定版：{result}")
     def close(self):
         self.persist()
-        if self.engine: self.engine.close()
-        for t in self.tasks:
-            if t["status"] in ("active","waiting","starting"): t.update(status="stopped",speed=0,conn=0)
-            t["gid"]=None
-        self.persist(); self.root.destroy()
-
+        if self.engine:self.engine.close()
+        self.controller.detach();self.persist();self.root.destroy()
 if __name__=="__main__":
-    if len(sys.argv)>2 and sys.argv[1]=="--self-test":
-        from selftest import run
-        sys.exit(run(sys.argv[2]))
-    root=tk.Tk(); App(root); root.mainloop()
+    if len(sys.argv)>2 and sys.argv[1]=="--ui-self-test":
+        import json,tempfile
+        root=ctk.CTk();root.withdraw()
+        try:
+            app=App(root)
+            with tempfile.TemporaryDirectory() as folder:
+                t=new_task("https://example.invalid/sample.iso",folder,"sample.iso",16)
+                app.controller.tasks=[t];app.refresh();root.update_idletasks()
+                card=app.cards[t["id"]]
+                assert card.action.cget("text")=="暂停"
+                t.update(intent="pause",status="paused",done=16,total=100)
+                app.refresh();root.update_idletasks()
+                assert card.action.cget("text")=="继续"
+                assert card.percent.cget("text")=="16.0%"
+            Path(sys.argv[2]).write_text(json.dumps({"ok":True,"pause_resume_controls":True}),encoding="utf-8")
+        finally:root.destroy()
+        sys.exit(0)
+    root=ctk.CTk();App(root);root.mainloop()

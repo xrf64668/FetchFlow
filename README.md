@@ -1,11 +1,11 @@
-# FetchFlow 1.1.0 — 原生安装包构建项目
+# FetchFlow 1.2.0 — 原生安装包构建项目
 
 目标：打开 DMG 或 EXE 即可使用。最终产物集成 Python 解释器、Tk/Tcl GUI、aria2 下载内核、TLS 证书和内核对应源码。终端用户无需安装 Python、Homebrew 或 aria2。
 
 ## 产物（构建成功后）
-- FetchFlow-1.1.0-macOS-arm64.dmg：Apple Silicon Mac（M 系列）
-- FetchFlow-1.1.0-macOS-x86_64.dmg：Intel Mac
-- FetchFlow-1.1.0-Windows-x64.exe：Windows 64 位便携式独立应用（无需安装程序或管理员权限）
+- FetchFlow-1.2.0-macOS-arm64.dmg：Apple Silicon Mac（M 系列）
+- FetchFlow-1.2.0-macOS-x86_64.dmg：Intel Mac
+- FetchFlow-1.2.0-Windows-x64.exe：Windows 64 位便携式独立应用（无需安装程序或管理员权限）
 
 从 GitHub Releases 下载对应操作系统的已构建发行文件。
 
@@ -38,6 +38,10 @@ chmod +x build_mac.command
 - 新版本打包需要更新 build/prepare.py 中的版本、对应官方发布资产名称及经过核验的 SHA256，适配 Mac 构建来源后重新执行工作流。
 
 ## 下载功能
+
+V1.2.0 改用 macOS 风格的圆角卡片、系统浅色/深色模式、自带侧边栏与任务筛选；每个任务直接提供暂停/继续按钮。
+
+断点恢复：软件保存用户暂停/运行意图，启动后自动恢复之前运行的任务，手动暂停的任务保持暂停；网络超时、DNS 失败等暂时性错误自动退避重试。保留部分文件及 .aria2 控制记录，若源站不支持 Range 或文件已变化则不能保证断点续传。
 粘贴 URL → 选择目录 → 开始下载。默认 16 连接，支持 1/2/4/8/16、3 任务并发、暂停、断点续传、自动重试、下载速度和历史记录。分片效率由服务端与真实网络决定。
 
 内核使用本地随机端口与认证密钥。保留任务文件与 .aria2 控制文件，重启软件可恢复任务。任务与日志仅存本机。
@@ -46,5 +50,5 @@ chmod +x build_mac.command
 - Mac 构建使用 PyInstaller 默认 ad-hoc 签名；未配置 Apple Developer ID 与 notarization。
 - Windows EXE 未配置 Authenticode 签名。系统可能显示未认可发行者；正式发布应使用自己的签名证书。
 - 不关闭系统安全保护，也不自动修改安全策略。
-- 本次在 Linux 上执行了 Python 语法检查和自动化单元测试；未能执行原生构建工作流或真实 aria2 自测。
+- 构建前运行单元测试，构建后通过真实 HTTP 暂停、继续、重启、短暂中断及 SHA256 校验和图形界面控件检查。
 - 内核对应源码（官方 tar.xz）与原发布包许可材料将随构建产物分发。第三方材料版权属于各权利人。

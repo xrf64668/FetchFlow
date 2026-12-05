@@ -71,7 +71,7 @@ def options(task):
     return {"dir":task["directory"],"out":task["name"],"continue":"true",
             "max-connection-per-server":threads,"split":threads,"min-split-size":"10M",
             "file-allocation":"none","max-tries":"0","retry-wait":"5","timeout":"60",
-            "connect-timeout":"30","auto-file-renaming":"false","allow-overwrite":"false",
+            "connect-timeout":"15","auto-file-renaming":"false","allow-overwrite":"false",
             "check-certificate":"true","max-download-limit":"0"}
 
 class Engine:

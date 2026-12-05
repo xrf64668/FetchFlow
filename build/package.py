@@ -10,7 +10,7 @@ def main():
     cmd(sys.executable,"build/icon.py")
     cmd(sys.executable,"-m","unittest","-v")
     name="FetchFlow"
-    args=[sys.executable,"-m","PyInstaller","--noconfirm","--clean","--windowed","--workpath",str(ROOT/".pyinstaller-work"),"--name",name,"--collect-data","certifi"]
+    args=[sys.executable,"-m","PyInstaller","--noconfirm","--clean","--windowed","--workpath",str(ROOT/".pyinstaller-work"),"--name",name,"--collect-data","certifi","--collect-data","customtkinter"]
     for p in sorted(BIN.iterdir()):
         if p.name=="README.txt": continue
         flag="--add-binary" if p.name=="aria2c" or p.suffix.lower() in (".exe",".dll") else "--add-data"
@@ -21,13 +21,15 @@ def main():
         exe=dist/f"{name}.exe"
         report=output/"windows-selftest.json"
         cmd(exe,"--self-test",report)
-        shutil.copy2(exe,output/"FetchFlow-1.1.0-Windows-x64.exe")
+        cmd(exe,"--ui-self-test",output/"windows-ui-selftest.json")
+        shutil.copy2(exe,output/"FetchFlow-1.2.0-Windows-x64.exe")
     elif sys.platform=="darwin":
         args+=["--onedir","--icon",str(ROOT/"assets/icon.icns"),"--osx-bundle-identifier","com.fetchflow.app","--target-arch",platform.machine()]
         cmd(*args,"app.py")
         app=dist/f"{name}.app"
         report=output/"mac-selftest.json"
         cmd(app/"Contents"/"MacOS"/name,"--self-test",report)
+        cmd(app/"Contents"/"MacOS"/name,"--ui-self-test",output/"mac-ui-selftest.json")
         cmd("codesign","--verify","--deep","--strict",app)
         # Ensure the copied aria2 has no unresolved absolute third-party dependencies.
         for p in app.rglob("*"):
@@ -41,7 +43,7 @@ def main():
         if staging.exists(): shutil.rmtree(staging)
         staging.mkdir(); cmd("ditto",app,staging/app.name)
         (staging/"Applications").symlink_to("/Applications")
-        dmg=output/f"FetchFlow-1.1.0-macOS-{platform.machine()}.dmg"
+        dmg=output/f"FetchFlow-1.2.0-macOS-{platform.machine()}.dmg"
         if dmg.exists(): dmg.unlink()
         cmd("hdiutil","create","-volname","FetchFlow","-srcfolder",staging,"-format","UDZO","-ov",dmg)
         cmd("hdiutil","verify",dmg)
