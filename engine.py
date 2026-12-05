@@ -82,16 +82,25 @@ class Engine:
         self.opener=build_opener(ProxyHandler({}))
         self.log=Path(state_dir)/"aria2.log"
         self.log.parent.mkdir(parents=True, exist_ok=True)
-        self.proc=subprocess.Popen([executable,"--no-conf=true","--enable-rpc=true",
+        # Keep a previous session for diagnosis, without touching older app data.
+        if self.log.exists() and self.log.stat().st_size>5*1024*1024:
+            try: os.replace(self.log,self.log.with_name("aria2.previous.log"))
+            except OSError: pass
+        console=self.log.with_name("aria2-console.log")
+        if console.exists() and console.stat().st_size>2*1024*1024:
+            try:os.replace(console,console.with_name("aria2-console.previous.log"))
+            except OSError:pass
+        with console.open("ab") as log_output:
+            self.proc=subprocess.Popen([executable,"--no-conf=true","--enable-rpc=true",
             "--rpc-listen-all=false",f"--rpc-listen-port={self.port}",f"--rpc-secret={self.secret}",
             "--rpc-allow-origin-all=false","--max-concurrent-downloads=3",
             "--summary-interval=5","--enable-color=false","--console-log-level=warn",
             "--auto-save-interval=5",f"--log={self.log}","--log-level=notice"],
-            stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL,stdout=log_output,stderr=subprocess.STDOUT,
             creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
     def call(self, method, *params):
         req=Request(f"http://127.0.0.1:{self.port}/jsonrpc",
-            data=json.dumps({"jsonrpc":"2.0","id":"radius","method":"aria2."+method,
+            data=json.dumps({"jsonrpc":"2.0","id":"fetchflow","method":"aria2."+method,
                 "params":["token:"+self.secret,*params]}).encode(),
             headers={"Content-Type":"application/json"})
         with self.opener.open(req,timeout=0.6) as resp:

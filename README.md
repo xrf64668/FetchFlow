@@ -1,11 +1,11 @@
-# FetchFlow 1.2.0 — 原生安装包构建项目
+# FetchFlow 1.3.0 — 原生安装包构建项目
 
 目标：打开 DMG 或 EXE 即可使用。最终产物集成 Python 解释器、Tk/Tcl GUI、aria2 下载内核、TLS 证书和内核对应源码。终端用户无需安装 Python、Homebrew 或 aria2。
 
 ## 产物（构建成功后）
-- FetchFlow-1.2.0-macOS-arm64.dmg：Apple Silicon Mac（M 系列）
-- FetchFlow-1.2.0-macOS-x86_64.dmg：Intel Mac
-- FetchFlow-1.2.0-Windows-x64.exe：Windows 64 位便携式独立应用（无需安装程序或管理员权限）
+- FetchFlow-1.3.0-macOS-arm64.dmg：Apple Silicon Mac（M 系列）
+- FetchFlow-1.3.0-macOS-x86_64.dmg：Intel Mac
+- FetchFlow-1.3.0-Windows-x64.exe：Windows 64 位便携式独立应用（无需安装程序或管理员权限）
 
 从 GitHub Releases 下载对应操作系统的已构建发行文件。
 
@@ -52,3 +52,17 @@ V1.2.0 改用 macOS 风格的圆角卡片、系统浅色/深色模式、自带�
 - 不关闭系统安全保护，也不自动修改安全策略。
 - 构建前运行单元测试，构建后通过真实 HTTP 暂停、继续、重启、短暂中断及 SHA256 校验和图形界面控件检查。
 - 内核对应源码（官方 tar.xz）与原发布包许可材料将随构建产物分发。第三方材料版权属于各权利人。
+
+## V1.3.0 防卡顿与运行日志
+
+- 下载引擎 RPC、任务状态控制、断点写入、内核启动/重启/退出全部由独立后台线程顺序执行，UI 仅接收独立快照。
+- 批量任务轮询有上限、界面差量更新、后台磁盘写入节流；点击暂停/继续后显示操作等待，防止重复操作。
+- 侧边栏「运行日志」可切换应用日志、aria2 内核、内核启动输出、上次内核日志与卡顿诊断；自动刷新、复制、导出最近日志及打开目录。
+- macOS: `~/Library/Application Support/FetchFlow/logs/`
+- Windows: `%LOCALAPPDATA%\FetchFlow\logs\`
+- `app.log`：应用及任务状态、RPC 失败和异常；2 MB 轮换，保留 3 份备份。
+- `aria2.log`：内核运行日志；启动时超过阈值保存上一份。
+- `aria2-console.log`：aria2 进程标准输出和错误。
+- `hang.log`：UI 心跳长时间延迟时记录线程调用栈（不代表每次延迟都是真正死锁）。
+- 软件内预览和导出会隐藏 URL 查询参数；原始日志可能包含隐私信息，分享前检查。
+- 构建额外运行后台线程隔离、日志与界面日志窗口自检。

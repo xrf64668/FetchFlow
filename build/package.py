@@ -22,7 +22,7 @@ def main():
         report=output/"windows-selftest.json"
         cmd(exe,"--self-test",report)
         cmd(exe,"--ui-self-test",output/"windows-ui-selftest.json")
-        shutil.copy2(exe,output/"FetchFlow-1.2.0-Windows-x64.exe")
+        shutil.copy2(exe,output/"FetchFlow-1.3.0-Windows-x64.exe")
     elif sys.platform=="darwin":
         args+=["--onedir","--icon",str(ROOT/"assets/icon.icns"),"--osx-bundle-identifier","com.fetchflow.app","--target-arch",platform.machine()]
         cmd(*args,"app.py")
@@ -43,7 +43,7 @@ def main():
         if staging.exists(): shutil.rmtree(staging)
         staging.mkdir(); cmd("ditto",app,staging/app.name)
         (staging/"Applications").symlink_to("/Applications")
-        dmg=output/f"FetchFlow-1.2.0-macOS-{platform.machine()}.dmg"
+        dmg=output/f"FetchFlow-1.3.0-macOS-{platform.machine()}.dmg"
         if dmg.exists(): dmg.unlink()
         cmd("hdiutil","create","-volname","FetchFlow","-srcfolder",staging,"-format","UDZO","-ov",dmg)
         cmd("hdiutil","verify",dmg)

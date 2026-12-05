@@ -33,7 +33,7 @@ def restore(task):
     return t
 class Controller:
     def __init__(self,tasks=None,clock=time.monotonic):
-        self.tasks=[restore(t) for t in (tasks or [])]; self.engine=None; self.clock=clock
+        self.tasks=[restore(t) for t in (tasks or [])]; self.engine=None; self.clock=clock;self.poll_index=0
     def attach(self,engine):
         self.engine=engine
     def add(self,t):
@@ -105,9 +105,12 @@ class Controller:
         if status=="paused" and t["intent"]=="run":
             self.engine.call("unpause",t["gid"]);t["status"]="waiting";return
         t["status"]=status
-    def poll(self):
+    def poll(self,limit=None):
         if not self.engine: return
-        for t in self.tasks:
+        candidates=[t for t in self.tasks if t.get("intent")=="run" or (t.get("gid") and t["status"] not in ("paused","complete"))]
+        if limit and len(candidates)>limit:
+            start=self.poll_index%len(candidates);candidates=(candidates[start:]+candidates[:start])[:limit];self.poll_index+=limit
+        for t in candidates:
             if t.get("gid") and t["status"]!="complete":
                 self.apply(t,self.engine.status(t["gid"]))
             elif t["intent"]=="run" and t["status"] in ("waiting","starting","retrying","stopped") and self.clock()>=t.get("retry_at",0):
