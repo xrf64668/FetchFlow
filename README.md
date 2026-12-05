@@ -1,11 +1,11 @@
-# FetchFlow 1.3.2 — 原生安装包构建项目
+# FetchFlow 1.3.3 — 原生安装包构建项目
 
 目标：打开 DMG 或 EXE 即可使用。最终产物集成 Python 解释器、Tk/Tcl GUI、aria2 下载内核、TLS 证书和内核对应源码。终端用户无需安装 Python、Homebrew 或 aria2。
 
 ## 产物（构建成功后）
-- FetchFlow-1.3.2-macOS-arm64.dmg：Apple Silicon Mac（M 系列）
-- FetchFlow-1.3.2-macOS-x86_64.dmg：Intel Mac
-- FetchFlow-1.3.2-Windows-x64.exe：Windows 64 位便携式独立应用（无需安装程序或管理员权限）
+- FetchFlow-1.3.3-macOS-arm64.dmg：Apple Silicon Mac（M 系列）
+- FetchFlow-1.3.3-macOS-x86_64.dmg：Intel Mac
+- FetchFlow-1.3.3-Windows-x64.exe：Windows 64 位便携式独立应用（无需安装程序或管理员权限）
 
 从 GitHub Releases 下载对应操作系统的已构建发行文件。
 
@@ -78,3 +78,7 @@ V1.2.0 改用 macOS 风格的圆角卡片、系统浅色/深色模式、自带�
 ## V1.3.2 内核更新检测修复
 
 优先查询 GitHub 官方稳定版发布页的重定向标签；失败后查询完整的官方 API JSON。对截断响应、超长响应、限流或网络故障做明确处理，错误记录至运行日志，不影响下载。三平台原生打包自检额外联网查询实际 aria2 版本。
+
+## V1.3.3 任务列表滚动条
+
+空任务或筛选结果为空时使用独立空状态卡片；任务内容未超过可视区域时隐藏滚动条、不占宽度，只有实际溢出时显示。删除任务或窗口变大后自动恢复隐藏。原生 UI 自检覆盖空列表、单任务、溢出、缩短列表及空筛选。

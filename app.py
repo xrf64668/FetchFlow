@@ -40,6 +40,40 @@ def state_text(t):
     st=t["status"]
     if st=="active" and not t.get("speed") and time.monotonic()-t.get("stalled_at",time.monotonic())>12: return "等待连接 · 自动重试"
     return {"starting":"正在准备","waiting":"排队中","active":"下载中","paused":"已暂停","retrying":"连接中断 · 正在重试","complete":"已完成","error":"需要处理","stopped":"等待恢复"}.get(st,st)
+class AutoHidingTaskList(ctk.CTkScrollableFrame):
+    """Only reserve scrollbar space when the canvas really overflows."""
+    def __init__(self,parent,**kwargs):
+        super().__init__(parent,**kwargs)
+        self.scrollbar_visible=False
+        self._visibility_job=None
+        self._scrollbar.grid_remove()
+        self._parent_canvas.configure(yscrollcommand=self._on_scroll)
+        self._parent_canvas.bind("<Configure>",self._queue_visibility,add="+")
+        self.bind("<Configure>",self._queue_visibility,add="+")
+        self._queue_visibility()
+    def _on_scroll(self,first,last):
+        self._scrollbar.set(first,last)
+        self._queue_visibility()
+    def _queue_visibility(self,event=None):
+        if self._visibility_job is None:
+            self._visibility_job=self.after_idle(self._sync_visibility)
+    def _sync_visibility(self):
+        self._visibility_job=None
+        try:
+            first,last=self._parent_canvas.yview()
+            overflow=(last-first)<0.99999
+            if overflow!=self.scrollbar_visible:
+                if overflow:self._scrollbar.grid()
+                else:self._scrollbar.grid_remove()
+                self.scrollbar_visible=overflow
+            if not overflow and first>0:self._parent_canvas.yview_moveto(0)
+        except tk.TclError:pass
+    def destroy(self):
+        if self._visibility_job is not None:
+            try:self.after_cancel(self._visibility_job)
+            except tk.TclError:pass
+        super().destroy()
+
 class TaskCard(ctk.CTkFrame):
     def __init__(self,parent,app,task):
         super().__init__(parent,fg_color=CARD,border_width=1,border_color=BORDER,corner_radius=15)
@@ -133,14 +167,14 @@ class App:
         self.engine_label=label(side,"内核启动中",12,MUTED,anchor="w");self.engine_label.grid(row=8,column=0,sticky="ew",padx=18,pady=(8,4))
         self.update_button=btn(side,"检查内核更新",self.check_update,width=160);self.update_button.grid(row=9,column=0,padx=14,pady=(0,9),sticky="ew")
         btn(side,"运行日志",self.show_logs,width=160).grid(row=10,column=0,padx=14,pady=(0,9),sticky="ew")
-        label(side,"v1.3.2",11,MUTED).grid(row=11,column=0,pady=(0,18))
+        label(side,"v1.3.3",11,MUTED).grid(row=11,column=0,pady=(0,18))
         main=ctk.CTkFrame(r,fg_color=BG,corner_radius=0);main.grid(row=0,column=1,sticky="nsew");main.grid_columnconfigure(0,weight=1);main.grid_rowconfigure(2,weight=1)
         head=ctk.CTkFrame(main,fg_color="transparent");head.grid(row=0,column=0,sticky="ew",padx=26,pady=(25,12));head.grid_columnconfigure(0,weight=1)
         self.heading=label(head,"全部任务",26,TEXT,"bold",anchor="w");self.heading.grid(row=0,column=0,sticky="w")
         btn(head,"＋ 新建下载",self.new_download,True,width=130).grid(row=0,column=1,sticky="e")
         self.summary=label(main,"",13,MUTED,anchor="w");self.summary.grid(row=1,column=0,sticky="ew",padx=28,pady=(0,12))
-        self.list=ctk.CTkScrollableFrame(main,fg_color="transparent",corner_radius=0,scrollbar_button_color=BORDER);self.list.grid(row=2,column=0,sticky="nsew",padx=(20,20),pady=(0,10));self.list.grid_columnconfigure(0,weight=1)
-        self.empty=ctk.CTkFrame(self.list,fg_color=CARD,corner_radius=16,border_width=1,border_color=BORDER)
+        self.list=AutoHidingTaskList(main,fg_color="transparent",corner_radius=0,scrollbar_button_color=BORDER);self.list.grid(row=2,column=0,sticky="nsew",padx=(20,20),pady=(0,10));self.list.grid_columnconfigure(0,weight=1)
+        self.empty=ctk.CTkFrame(main,fg_color=CARD,corner_radius=16,border_width=1,border_color=BORDER)
         label(self.empty,"↓",42,BLUE,"bold").pack(pady=(35,8));label(self.empty,"暂无下载任务",18,TEXT,"bold").pack()
         label(self.empty,"点击新建下载，添加文件链接。",13,MUTED).pack(pady=(4,15));btn(self.empty,"新建下载",self.new_download,True,width=140).pack(pady=(0,35))
         self.footer=label(main,"准备就绪",12,MUTED,anchor="w");self.footer.grid(row=3,column=0,sticky="ew",padx=28,pady=(0,13))
@@ -208,13 +242,16 @@ class App:
         ids={t["id"] for t in visible}
         for key in list(self.cards):
             if key not in ids:self.cards.pop(key).destroy()
-        if visible and self.empty.grid_info():self.empty.grid_remove()
+        if visible:
+            if self.empty.grid_info():self.empty.grid_remove()
+            if not self.list.grid_info():self.list.grid(row=2,column=0,sticky="nsew",padx=(20,20),pady=(0,10))
+        elif self.list.grid_info():self.list.grid_remove()
         for i,t in enumerate(visible):
             if t["id"] not in self.cards:self.cards[t["id"]]=TaskCard(self.list,self,t)
             card=self.cards[t["id"]];card.t=t
             if card.grid_info().get("row")!=i:card.grid(row=i,column=0,sticky="ew",padx=3,pady=(0,10))
             card.update_card()
-        if not visible and not self.empty.grid_info():self.empty.grid(row=0,column=0,sticky="ew",padx=3,pady=(5,0))
+        if not visible and not self.empty.grid_info():self.empty.grid(row=2,column=0,sticky="new",padx=(23,23),pady=(5,0))
     def new_download(self):
         if self.dialog and self.dialog.winfo_exists():self.dialog.focus_force();return
         d=ctk.CTkToplevel(self.root);self.dialog=d;d.title("新建下载");d.geometry("560x385");d.resizable(False,False);d.configure(fg_color=CARD);d.transient(self.root);d.grab_set()
@@ -360,20 +397,48 @@ class App:
 if __name__=="__main__":
     if len(sys.argv)>2 and sys.argv[1]=="--ui-self-test":
         import json,tempfile
-        root=ctk.CTk();root.withdraw()
+        report={};root=ctk.CTk();root.withdraw()
         try:
-            app=App(root,start_worker=False)
+            app=App(root,start_worker=False);root.deiconify();root.update()
+            def wait_for(predicate,message):
+                deadline=time.monotonic()+5
+                while time.monotonic()<deadline:
+                    root.update()
+                    if predicate():return
+                    time.sleep(.05)
+                raise AssertionError(message)
+            wait_for(lambda:bool(app.empty.grid_info()) and not app.list.grid_info(),"Empty list still scrollable")
+            report["empty_no_scrollbar"]=True
             with tempfile.TemporaryDirectory() as folder:
                 t=new_task("https://example.invalid/sample.iso",folder,"sample.iso",16)
-                app.tasks=[t];app.refresh();root.update_idletasks()
+                app.tasks=[t];app.refresh()
+                wait_for(lambda:bool(app.list.grid_info()) and not app.list.scrollbar_visible and not app.list._scrollbar.grid_info(),"Scrollbar visible for one task")
+                report["single_task_no_scrollbar"]=True
                 card=app.cards[t["id"]]
                 assert card.action.cget("text")=="暂停"
                 t.update(intent="pause",status="paused",done=16,total=100)
                 app.refresh();root.update_idletasks()
                 assert card.action.cget("text")=="继续"
                 assert card.percent.cget("text")=="16.0%"
+                app.tasks=[new_task(f"https://example.invalid/file{i}.iso",folder,f"file{i}.iso",16) for i in range(14)]
+                app.refresh()
+                wait_for(lambda:app.list.scrollbar_visible and bool(app.list._scrollbar.grid_info()),"Overflow scrollbar did not appear")
+                app.list._parent_canvas.yview_moveto(1)
+                wait_for(lambda:app.list._parent_canvas.yview()[1]>.99,"Scroll to bottom failed")
+                report["overflow_scrollbar"]=True
+                app.tasks=[t];app.refresh()
+                wait_for(lambda:not app.list.scrollbar_visible and not app.list._scrollbar.grid_info(),"Scrollbar still visible after shrinking list")
+                report["shrinking_hides_scrollbar"]=True
+                app.switch("complete")
+                wait_for(lambda:bool(app.empty.grid_info()) and not app.list.grid_info(),"Filtered empty list still scrollable")
+                report["filtered_empty_no_scrollbar"]=True
+                app.switch("all")
                 app.show_logs();root.update_idletasks();assert app.log_dialog.winfo_exists();app.log_dialog.destroy()
-            Path(sys.argv[2]).write_text(json.dumps({"ok":True,"pause_resume_controls":True,"log_viewer":True}),encoding="utf-8")
-        finally:root.destroy()
-        sys.exit(0)
+            report.update(ok=True,pause_resume_controls=True,log_viewer=True)
+        except Exception as e:
+            report.update(ok=False,error=repr(e),traceback=traceback.format_exc())
+        finally:
+            Path(sys.argv[2]).write_text(json.dumps(report,indent=2),encoding="utf-8")
+            root.destroy()
+        sys.exit(0 if report.get("ok") else 1)
     root=ctk.CTk();App(root);root.mainloop()
