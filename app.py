@@ -3,7 +3,7 @@ import os, sys, time, threading, queue, webbrowser, subprocess, traceback, uuid,
 from tkinter import filedialog, messagebox
 from pathlib import Path
 from engine import data_dir, human, eta
-from tasks import new_task
+from tasks import new_task, parse_links
 from runtime import Runtime, tail, redact
 from updater import latest_release, needs_update, RELEASES
 
@@ -201,7 +201,7 @@ class App:
         self.engine_label=label(side,"内核启动中",12,MUTED,anchor="w");self.engine_label.grid(row=8,column=0,sticky="ew",padx=18,pady=(8,4))
         self.update_button=btn(side,"检查内核更新",self.check_update,width=160);self.update_button.grid(row=9,column=0,padx=14,pady=(0,9),sticky="ew")
         btn(side,"运行日志",self.show_logs,width=160).grid(row=10,column=0,padx=14,pady=(0,9),sticky="ew")
-        label(side,"v1.3.3",11,MUTED).grid(row=11,column=0,pady=(0,18))
+        label(side,"v1.4.0",11,MUTED).grid(row=11,column=0,pady=(0,18))
         main=ctk.CTkFrame(r,fg_color=BG,corner_radius=0);main.grid(row=0,column=1,sticky="nsew");main.grid_columnconfigure(0,weight=1);main.grid_rowconfigure(2,weight=1)
         head=ctk.CTkFrame(main,fg_color="transparent");head.grid(row=0,column=0,sticky="ew",padx=26,pady=(25,12));head.grid_columnconfigure(0,weight=1)
         self.heading=label(head,"全部任务",26,TEXT,"bold",anchor="w");self.heading.grid(row=0,column=0,sticky="w")
@@ -239,6 +239,22 @@ class App:
             self.add_request=None
             if self.dialog and self.dialog.winfo_exists():self.dialog.destroy()
             self.switch("all");return
+        if kind=="batch_added":
+            request,summary=args
+            if request!=self.add_request:return
+            self.add_request=None
+            added=summary["added"];parts=[f"已添加 {added} 个任务"]
+            for key,title in (("duplicates","重复链接"),("invalid","无效链接"),("existing","已有任务"),("renamed","同名自动重命名")):
+                if summary[key]:parts.append(f"{title} {summary[key]} 个")
+            if summary["errors"]:parts.append(f"添加失败 {len(summary['errors'])} 个（详情见日志）")
+            text=" · ".join(parts);self.footer.configure(text=text)
+            if added:
+                if self.dialog and self.dialog.winfo_exists():self.dialog.destroy()
+                self.switch("all")
+            elif self.add_button and self.add_button.winfo_exists():self.add_button.configure(state="normal")
+            if not added or any(summary[k] for k in ("duplicates","invalid","existing","renamed","errors")):
+                messagebox.showinfo("批量添加结果",text,parent=self.root)
+            return
         if kind=="error":
             request,msg=args;self.pending.discard(request)
             if request==self.add_request:
@@ -289,32 +305,60 @@ class App:
         self.list._queue_visibility()
     def new_download(self):
         if self.dialog and self.dialog.winfo_exists():self.dialog.focus_force();return
-        d=ctk.CTkToplevel(self.root);self.dialog=d;d.title("新建下载");d.geometry("560x385");d.resizable(False,False);d.configure(fg_color=CARD);d.transient(self.root);d.grab_set()
-        pad=ctk.CTkFrame(d,fg_color="transparent");pad.pack(fill="both",expand=True,padx=28,pady=22);pad.grid_columnconfigure(0,weight=1)
+        d=ctk.CTkToplevel(self.root);self.dialog=d;d.title("新建下载");d.geometry("620x510");d.minsize(560,485);d.configure(fg_color=CARD);d.transient(self.root);d.grab_set()
+        pad=ctk.CTkFrame(d,fg_color="transparent");pad.pack(fill="both",expand=True,padx=28,pady=22);pad.grid_columnconfigure(0,weight=1);pad.grid_rowconfigure(2,weight=1)
         label(pad,"新建下载",23,TEXT,"bold",anchor="w").grid(row=0,column=0,columnspan=2,sticky="w",pady=(0,12))
-        label(pad,"文件链接",12,MUTED,anchor="w").grid(row=1,column=0,sticky="w")
-        u=ctk.CTkEntry(pad,placeholder_text="https://…",height=38,corner_radius=9,border_width=1,border_color=BORDER);u.grid(row=2,column=0,sticky="ew",pady=(3,10))
+        label(pad,"下载链接（每行一个，也可用空格分隔）",12,MUTED,anchor="w").grid(row=1,column=0,sticky="w")
+        u=ctk.CTkTextbox(pad,height=120,corner_radius=10,border_width=1,border_color=BORDER,fg_color=BG,wrap="none",font=font(13))
+        u.grid(row=2,column=0,columnspan=2,sticky="nsew",pady=(5,5))
+        linkbar=ctk.CTkFrame(pad,fg_color="transparent");linkbar.grid(row=3,column=0,columnspan=2,sticky="ew",pady=(0,12))
+        count=label(linkbar,"支持最多 100 个链接",12,MUTED,anchor="w");count.pack(side="left")
         def paste():
-            try:u.delete(0,"end");u.insert(0,self.root.clipboard_get().strip())
+            try:u.delete("1.0","end");u.insert("1.0",self.root.clipboard_get().strip());update_preview()
             except tk.TclError:pass
-        btn(pad,"粘贴",paste,width=70).grid(row=2,column=1,padx=(8,0),pady=(3,10))
-        label(pad,"保存目录",12,MUTED,anchor="w").grid(row=3,column=0,sticky="w")
-        f=ctk.CTkEntry(pad,height=38,corner_radius=9,border_width=1,border_color=BORDER);f.insert(0,self.directory);f.grid(row=4,column=0,sticky="ew",pady=(3,10))
+        btn(linkbar,"粘贴链接",paste,width=90).pack(side="right")
+        label(pad,"保存目录",12,MUTED,anchor="w").grid(row=4,column=0,sticky="w")
+        f=ctk.CTkEntry(pad,height=38,corner_radius=9,border_width=1,border_color=BORDER);f.insert(0,self.directory);f.grid(row=5,column=0,sticky="ew",pady=(3,10))
         def choose():
             p=filedialog.askdirectory(parent=d,initialdir=f.get())
             if p:f.delete(0,"end");f.insert(0,p)
-        btn(pad,"选择",choose,width=70).grid(row=4,column=1,padx=(8,0),pady=(3,10))
-        label(pad,"文件名（留空自动识别）",12,MUTED,anchor="w").grid(row=5,column=0,sticky="w")
-        n=ctk.CTkEntry(pad,height=36,corner_radius=9,border_width=1,border_color=BORDER,placeholder_text="自动识别");n.grid(row=6,column=0,columnspan=2,sticky="ew",pady=(3,12))
-        row=ctk.CTkFrame(pad,fg_color="transparent");row.grid(row=7,column=0,columnspan=2,sticky="ew")
+        btn(pad,"选择",choose,width=70).grid(row=5,column=1,padx=(8,0),pady=(3,10))
+        label(pad,"文件名（单链接可自定义）",12,MUTED,anchor="w").grid(row=6,column=0,sticky="w")
+        n=ctk.CTkEntry(pad,height=36,corner_radius=9,border_width=1,border_color=BORDER,placeholder_text="自动识别");n.grid(row=7,column=0,columnspan=2,sticky="ew",pady=(3,12))
+        row=ctk.CTkFrame(pad,fg_color="transparent");row.grid(row=8,column=0,columnspan=2,sticky="ew")
         label(row,"连接数",13).pack(side="left")
         threads=ctk.CTkOptionMenu(row,values=["1","2","4","8","16"],width=70,fg_color=SOFT,button_color=BLUE,text_color=TEXT);threads.set(str(self.threads));threads.pack(side="left",padx=8)
+        label(row,"同时下载 3 个任务",11,MUTED).pack(side="left",padx=(0,5))
+        def update_preview(event=None):
+            raw=u.get("1.0","end-1c")
+            try:
+                links,duplicates,invalid=parse_links(raw);num=len(links)
+                batch=num>1 or duplicates>0 or invalid>0
+                detail=f"{num} 个有效链接" if raw.strip() else "支持最多 100 个链接"
+                if duplicates:detail+=f" · 重复 {duplicates}"
+                if invalid:detail+=f" · 无效 {invalid}"
+                count.configure(text=detail,text_color=ORANGE if invalid else MUTED)
+                n.configure(state="disabled" if batch else "normal")
+                self.add_button.configure(text=f"下载 {num} 个文件" if batch and num else "开始下载",state="normal" if num and not self.add_request else "disabled")
+            except ValueError as e:
+                count.configure(text=str(e),text_color=ORANGE);self.add_button.configure(state="disabled")
         def submit():
             if not self.worker or self.add_request:return
+            raw=u.get("1.0","end-1c")
+            try:links,duplicates,invalid=parse_links(raw)
+            except ValueError as e:messagebox.showerror("无法添加",str(e),parent=d);return
+            if not links:return
             self.add_request=uuid.uuid4().hex;self.add_button.configure(state="disabled")
-            self.worker.send("add",self.add_request,u.get(),f.get(),n.get(),threads.get(),False)
-        self.add_button=btn(row,"开始下载",submit,True,width=110);self.add_button.pack(side="right")
-        d.bind("<Return>",lambda e:submit());u.focus_set()
+            if len(links)==1 and not duplicates and not invalid:
+                self.worker.send("add",self.add_request,links[0],f.get(),n.get(),threads.get(),False)
+            else:self.worker.send("batch_add",self.add_request,raw,f.get(),threads.get())
+        self.add_button=btn(row,"开始下载",submit,True,width=142);self.add_button.pack(side="right")
+        u.bind("<KeyRelease>",update_preview,add="+")
+        u.bind("<Control-Return>",lambda e:(submit(),"break")[1],add="+")
+        if sys.platform=="darwin":u.bind("<Command-Return>",lambda e:(submit(),"break")[1],add="+")
+        update_preview();u.focus_set()
+        # Test access to the actual multi-link input and preview.
+        self._link_input=u;self._link_preview=update_preview;self._filename_input=n
     def toggle(self,t):
         if not self.worker or t["id"] in self.pending or self.closing:return
         self.pending.add(t["id"]);self.refresh();self.worker.send("toggle",t["id"])
@@ -468,6 +512,16 @@ if __name__=="__main__":
                 wait_for(lambda:bool(app.empty.grid_info()) and not app.list.grid_info(),"Filtered empty list still scrollable")
                 report["filtered_empty_no_scrollbar"]=True
                 app.switch("all")
+                app.new_download();root.update()
+                app._link_input.insert("1.0","https://example.invalid/a.iso\nhttps://example.invalid/b.iso")
+                app._link_preview()
+                assert app.add_button.cget("text")=="下载 2 个文件"
+                assert app._filename_input.cget("state")=="disabled"
+                app._link_input.delete("1.0","end");app._link_input.insert("1.0","https://example.invalid/a.iso")
+                app._link_preview()
+                assert app.add_button.cget("text")=="开始下载"
+                assert app._filename_input.cget("state")=="normal"
+                app.dialog.destroy();report["batch_dialog"]=True
                 app.show_logs();root.update_idletasks();assert app.log_dialog.winfo_exists();app.log_dialog.destroy()
             report.update(ok=True,pause_resume_controls=True,log_viewer=True)
         except Exception as e:

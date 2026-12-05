@@ -31,7 +31,7 @@ def ssl_context():
 def page_version(context):
     # HEAD follows the repository's stable latest-release redirect without
     # downloading the HTML or the release's potentially very large notes.
-    req=Request(LATEST_PAGE,method="HEAD",headers={"User-Agent":"FetchFlow/1.3.3","Accept":"text/html"})
+    req=Request(LATEST_PAGE,method="HEAD",headers={"User-Agent":"FetchFlow/1.4.0","Accept":"text/html"})
     with urlopen(req,timeout=10,context=context) as response:
         dest=urlsplit(response.geturl())
     prefix="/aria2/aria2/releases/tag/"
@@ -59,7 +59,7 @@ def read_complete(response):
     return bytes(data)
 
 def api_version(context):
-    req=Request(URL,headers={"Accept":"application/vnd.github+json","Accept-Encoding":"identity","User-Agent":"FetchFlow/1.3.3"})
+    req=Request(URL,headers={"Accept":"application/vnd.github+json","Accept-Encoding":"identity","User-Agent":"FetchFlow/1.4.0"})
     with urlopen(req,timeout=12,context=context) as response:
         data=read_complete(response)
     try:obj=json.loads(data)

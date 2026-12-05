@@ -41,6 +41,17 @@ class RuntimeTests(unittest.TestCase):
                 rt.stop();self.assertTrue(rt.stopped.wait(5))
             log=tail(Path(d)/"logs/app.log")
             self.assertIn("状态 paused",log);self.assertIn("后台服务已安全停止",log);self.assertNotIn("token=secret",log)
+    def test_batch_persists_all_tasks_before_rpc(self):
+        with tempfile.TemporaryDirectory() as d:
+            rt=Runtime(d,engine_factory=EngineStub,engine_lookup=lambda:"fake")
+            try:
+                rt.handle("batch_add",("request","https://example.org/a.iso\nhttps://example.org/b.iso\nhttps://example.org/a.iso",d,"16"))
+                stored=load_state(Path(d)/"tasks.json")
+                self.assertEqual(len(stored["tasks"]),2)
+                self.assertTrue(all(t["gid"] is None for t in stored["tasks"]))
+                kind,args=rt.events.get_nowait();self.assertEqual(kind,"batch_added")
+                self.assertEqual((args[1]["added"],args[1]["duplicates"]),(2,1))
+            finally:rt.log.close()
     def test_tail_and_redaction(self):
         with tempfile.TemporaryDirectory() as d:
             p=Path(d)/"test.log";p.write_text("line1\nline2\nline3",encoding="utf-8")

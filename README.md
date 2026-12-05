@@ -1,11 +1,11 @@
-# FetchFlow 1.3.3 — 原生安装包构建项目
+# FetchFlow 1.4.0 — 原生安装包构建项目
 
 目标：打开 DMG 或 EXE 即可使用。最终产物集成 Python 解释器、Tk/Tcl GUI、aria2 下载内核、TLS 证书和内核对应源码。终端用户无需安装 Python、Homebrew 或 aria2。
 
 ## 产物（构建成功后）
-- FetchFlow-1.3.3-macOS-arm64.dmg：Apple Silicon Mac（M 系列）
-- FetchFlow-1.3.3-macOS-x86_64.dmg：Intel Mac
-- FetchFlow-1.3.3-Windows-x64.exe：Windows 64 位便携式独立应用（无需安装程序或管理员权限）
+- FetchFlow-1.4.0-macOS-arm64.dmg：Apple Silicon Mac（M 系列）
+- FetchFlow-1.4.0-macOS-x86_64.dmg：Intel Mac
+- FetchFlow-1.4.0-Windows-x64.exe：Windows 64 位便携式独立应用（无需安装程序或管理员权限）
 
 从 GitHub Releases 下载对应操作系统的已构建发行文件。
 
@@ -82,3 +82,7 @@ V1.2.0 改用 macOS 风格的圆角卡片、系统浅色/深色模式、自带�
 ## V1.3.3 任务列表滚动条
 
 空任务或筛选结果为空时使用独立空状态卡片；任务内容未超过可视区域时隐藏滚动条、不占宽度，只有实际溢出时显示。删除任务或窗口变大后自动恢复隐藏。原生 UI 自检覆盖空列表、单任务、溢出、缩短列表及空筛选。
+
+## V1.4.0 批量下载
+
+新建下载支持多行或空白分隔的 HTTP(S) 链接，每批最多 100 个有效链接。自动识别文件名、去重、显示无效链接数量，批量同名时自动加编号，绝不覆盖已有文件或误用其他任务的断点。单链接仍可自定义文件名。任务统一持久化并加入队列，默认最多 3 个同时下载，剩余自动排队。原生测试验证四个任务批量完成和文件 SHA256。

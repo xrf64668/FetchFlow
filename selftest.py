@@ -3,7 +3,7 @@ import hashlib,json,tempfile,threading,time,re,traceback
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from engine import Engine,find_engine
-from tasks import Controller,new_task
+from tasks import Controller,new_task,prepare_batch
 
 def run(report):
     result={};engine=None;server=None;tmp=None;stage="startup"
@@ -82,7 +82,17 @@ def run(report):
         stage="remove cache RPC";deleted=c.remove(delete,True)
         stage="verify deleted cache";assert not c.tasks and not (Path(folder)/"delete.bin").exists() and not (Path(folder)/"delete.bin.aria2").exists()
         assert (Path(folder)/"keep.bin").exists() and (Path(folder)/"sample.bin").exists()
-        result.update(ok=True,remove_paused_cache=True,completed_preserved=True,cache_files=deleted["cache_removed"])
+        result.update(remove_paused_cache=True,completed_preserved=True,cache_files=deleted["cache_removed"])
+        stage="batch parallel downloads"
+        raw="\n".join(f"http://127.0.0.1:{server.server_port}/batch{i}.bin" for i in range(4))
+        plan=prepare_batch(raw,folder,1,c.tasks)
+        assert len(plan["tasks"])==4
+        for task in plan["tasks"]:c.add(task,launch=False)
+        wait(c,lambda:sum(t["status"]=="active" for t in c.tasks)>=2 and any(t["status"]=="waiting" for t in c.tasks),30)
+        result["batch_concurrent"]=True
+        wait(c,lambda:all(t["status"]=="complete" for t in c.tasks),60)
+        for task in c.tasks:assert hashlib.sha256((Path(folder)/task["name"]).read_bytes()).digest()==hashlib.sha256(payload).digest()
+        result.update(ok=True,batch_four_completed=True)
         engine.close();engine=None
     except Exception as e:result.update(ok=False,stage=stage,error=str(e),traceback=traceback.format_exc())
     finally:

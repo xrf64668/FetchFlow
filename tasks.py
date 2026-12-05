@@ -22,6 +22,59 @@ def new_task(url,directory,name,threads):
     if int(threads) not in (1,2,4,8,16): raise ValueError("连接数无效")
     return dict(id=uuid.uuid4().hex,url=url,directory=str(p),name=name,threads=int(threads),
                 status="starting",intent="run",gid=None,total=0,done=0,speed=0,conn=0,error="",retry_count=0,retry_at=0)
+MAX_BATCH=100
+MAX_CLIPBOARD=256*1024
+
+def parse_links(raw):
+    """Accept one HTTP(S) URL per line or whitespace-delimited; keep URL punctuation."""
+    if len(raw.encode("utf-8"))>MAX_CLIPBOARD:raise ValueError("链接文本过长，请分批粘贴（每批最多 100 个链接）。")
+    links=[];seen=set();invalid=0;duplicates=0
+    for token in raw.split():
+        try:url=validate_url(token)
+        except (ValueError,UnicodeError):invalid+=1;continue
+        if url in seen:duplicates+=1;continue
+        seen.add(url);links.append(url)
+    if len(links)>MAX_BATCH:raise ValueError("每批最多添加 100 个有效链接，请分批下载。")
+    return links,duplicates,invalid
+
+def available_name(directory,name,reserved):
+    """Allocate a unique name without overwriting files or reusing another task's sidecar."""
+    path=Path(directory)
+    def available(candidate):
+        f=path/candidate
+        return str(f).casefold() not in reserved and (str(f)+".aria2").casefold() not in reserved and not os.path.lexists(f) and not os.path.lexists(str(f)+".aria2")
+    if available(name):return name
+    suffix=Path(name).suffix
+    for ext in (".tar.gz",".tar.xz",".tar.bz2",".tar.zst"):
+        if name.lower().endswith(ext):suffix=name[-len(ext):];break
+    stem=name[:-len(suffix)] if suffix else name
+    for i in range(2,10001):
+        marker=f" ({i})"
+        candidate=stem[:150-len(suffix)-len(marker)].rstrip(" .")+marker+suffix
+        validate_name(candidate)
+        if available(candidate):return candidate
+    raise ValueError("同名文件过多，请选择其他保存目录")
+
+def prepare_batch(raw,directory,threads,existing):
+    links,duplicates,invalid=parse_links(raw)
+    if not links:raise ValueError("没有有效的 HTTP / HTTPS 链接")
+    folder=Path(directory).expanduser().resolve()
+    if not folder.is_dir():raise ValueError("请选择存在的保存目录")
+    if int(threads) not in (1,2,4,8,16):raise ValueError("连接数无效")
+    reserved={p.casefold() for t in existing for p in (str(target(t)),str(target(t))+".aria2")}
+    existing_urls={(t["url"],str(Path(t["directory"])).casefold()) for t in existing}
+    result={"tasks":[],"duplicates":duplicates,"invalid":invalid,"existing":0,"renamed":0,"errors":[]}
+    for url in links:
+        if (url,str(folder).casefold()) in existing_urls:
+            result["existing"]+=1;continue
+        try:
+            original=filename(url);name=available_name(folder,original,reserved)
+            t=new_task(url,str(folder),name,threads);reserved.update({str(target(t)).casefold(),(str(target(t))+".aria2").casefold()})
+            result["tasks"].append(t);result["renamed"]+=int(name!=original)
+        except (OSError,ValueError) as e:
+            result["errors"].append(str(e))
+    return result
+
 def restore(task):
     t=dict(task)
     old=t.get("status","stopped")
@@ -36,12 +89,13 @@ class Controller:
         self.tasks=[restore(t) for t in (tasks or [])]; self.engine=None; self.clock=clock;self.poll_index=0
     def attach(self,engine):
         self.engine=engine
-    def add(self,t):
+    def add(self,t,launch=True):
         if any(os.path.normcase(str(target(x)))==os.path.normcase(str(target(t))) for x in self.tasks):
             raise ValueError("相同文件已在任务列表中，请继续原任务或修改文件名。")
         safe_resume(t)
         self.tasks.append(t)
-        self.launch(t)
+        if launch:self.launch(t)
+        else:t["status"]="waiting"
     def launch(self,t):
         if not self.engine: return
         try:

@@ -1,6 +1,6 @@
 import unittest,tempfile
 from pathlib import Path
-from tasks import Controller,new_task,restore,retryable,safe_resume
+from tasks import Controller,new_task,restore,retryable,safe_resume,parse_links,prepare_batch
 class Fake:
     def __init__(self):self.calls=[];self.s={"status":"active","totalLength":"100","completedLength":"20","downloadSpeed":"5","connections":"4"};self.n=0
     def add(self,t):self.n+=1;self.calls.append(("add",t["name"]));self.s["status"]="active";return str(self.n)
@@ -80,5 +80,26 @@ class Tests(unittest.TestCase):
         self.e.call=call
         with self.assertRaises(TimeoutError):self.c.remove(self.t,True,timeout=0)
         self.assertTrue(p.exists());self.assertTrue(control.exists());self.assertIn(self.t,self.c.tasks)
+    def test_batch_parsing(self):
+        raw="https://example.org/a?q=a,b&x=1\nhttps://example.org/b  https://example.org/b ftp://example.org/c"
+        links,dup,invalid=parse_links(raw)
+        self.assertEqual(links,["https://example.org/a?q=a,b&x=1","https://example.org/b"])
+        self.assertEqual((dup,invalid),(1,1))
+    def test_batch_limit(self):
+        with self.assertRaises(ValueError):parse_links(" ".join(f"https://example.org/{i}" for i in range(101)))
+    def test_batch_dedup_and_rename(self):
+        folder=Path(self.tmp.name);(folder/"dump.tar.gz").write_text("original")
+        (folder/"dump (2).tar.gz.aria2").touch()
+        text="https://example.org/a/dump.tar.gz\nhttps://other.org/dump.tar.gz\nhttps://example.org/a/dump.tar.gz\nhttps://example.org/a.iso"
+        plan=prepare_batch(text,folder,16,self.c.tasks)
+        self.assertEqual([t["name"] for t in plan["tasks"]],["dump (3).tar.gz","dump (4).tar.gz"])
+        self.assertEqual((plan["duplicates"],plan["existing"],plan["renamed"]),(1,1,2))
+        self.assertEqual((folder/"dump.tar.gz").read_text(),"original")
+        self.assertTrue((folder/"dump (2).tar.gz.aria2").exists())
+    def test_batch_queued_then_launches(self):
+        plan=prepare_batch("https://example.org/b.iso https://example.org/c.iso",self.tmp.name,8,self.c.tasks)
+        for task in plan["tasks"]:self.c.add(task,launch=False)
+        self.assertEqual(self.e.n,1);self.assertEqual([t["status"] for t in plan["tasks"]],["waiting","waiting"])
+        self.c.poll();self.assertEqual(self.e.n,3)
     def test_retry_codes(self):self.assertTrue(retryable("6"));self.assertFalse(retryable("3"))
 if __name__=="__main__":unittest.main()

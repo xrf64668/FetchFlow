@@ -1,8 +1,8 @@
 """Single-owner background runtime: RPC, task state, persistence, and logging."""
-import copy, logging, logging.handlers, queue, time, threading, re, traceback
+import copy, logging, logging.handlers, queue, time, threading, re, traceback, os
 from pathlib import Path
 from engine import Engine, find_engine, load_state, save_state
-from tasks import Controller, new_task, target
+from tasks import Controller, new_task, target, prepare_batch
 MAX_LOG_BYTES=2*1024*1024
 def redact(value):
     return re.sub(r'https?://[^\s"\']+',lambda m:m.group(0).split("?")[0].split("#")[0] if "@" not in m.group(0) else "[URL]",str(value))
@@ -80,6 +80,25 @@ class Runtime:
                 previous=self.states();self.controller.add(t);self.directory=t["directory"];self.threads=t["threads"];self.event_changes(previous);self.persist(True);self.emit("added",request)
             except Exception as e:self.log.warning("添加任务失败: %s",e);self.emit("error",request,str(e))
             return
+        if kind=="batch_add":
+            request,raw,directory,threads=args
+            try:
+                plan=prepare_batch(raw,directory,threads,self.controller.tasks)
+                before=self.states();added=0
+                for t in plan["tasks"]:
+                    try:
+                        # No immediate RPC per item: the normal bounded polling queue launches tasks.
+                        if os.path.lexists(target(t)) or os.path.lexists(str(target(t))+".aria2"):
+                            raise ValueError("目标文件或断点在添加时已出现，未覆盖："+t["name"])
+                        self.controller.add(t,launch=False);added+=1
+                        self.directory=t["directory"];self.threads=t["threads"]
+                    except (ValueError,OSError) as e:plan["errors"].append(str(e))
+                if added:self.event_changes(before);self.persist(True)
+                summary={k:plan[k] for k in ("duplicates","invalid","existing","renamed","errors")};summary["added"]=added
+                self.log.info("批量添加：%s",summary);self.emit("batch_added",request,summary)
+            except Exception as e:
+                self.log.warning("批量添加失败：%s",e);self.emit("error",request,str(e))
+            return
         if kind in ("toggle","remove"):
             id=args[0];t=self.task(id)
             try:
@@ -134,7 +153,7 @@ class Runtime:
         self.persist()
     def run(self):
         try:
-            self.log.info("FetchFlow 1.3.3 后台服务启动")
+            self.log.info("FetchFlow 1.4.0 后台服务启动")
             state=load_state(self.statefile);self.controller=Controller(state.get("tasks",[]));self.directory=state.get("directory",self.directory);self.threads=state.get("threads",16)
             self.log.info("已读取 %s 个历史任务",len(self.controller.tasks));self.publish()
             next_tick=0
