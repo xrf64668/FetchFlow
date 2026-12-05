@@ -46,6 +46,17 @@ class Tests(unittest.TestCase):
         self.assertIn(("forceRemove","1"),self.e.calls);self.assertNotIn(self.t,self.c.tasks)
         self.assertFalse(p.exists());self.assertFalse(control.exists());self.assertTrue(sentinel.exists())
         self.assertEqual(set(result["cache_removed"]),{"a.iso","a.iso.aria2"})
+    def test_remove_gid_disappears_after_ack(self):
+        p,control=self.make_partial();self.c.pause(self.t)
+        original=self.e.status
+        def status(gid):
+            if self.e.s["status"]=="removed":
+                control.unlink(missing_ok=True)
+                raise RuntimeError("GID 1 is not found")
+            return original(gid)
+        self.e.status=status
+        self.c.remove(self.t,True)
+        self.assertFalse(p.exists());self.assertFalse(self.c.tasks)
     def test_remove_active_without_restart(self):
         p,control=self.make_partial();self.c.remove(self.t,True)
         self.assertFalse(p.exists());self.assertFalse(control.exists());self.assertFalse(self.c.tasks)

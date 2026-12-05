@@ -3,6 +3,7 @@ import json, os, secrets, shutil, socket, subprocess, sys, time
 from pathlib import Path
 from urllib.parse import urlsplit, unquote
 from urllib.request import Request, build_opener, ProxyHandler
+from urllib.error import HTTPError
 
 APP = "FetchFlow"
 def data_dir():
@@ -103,8 +104,16 @@ class Engine:
             data=json.dumps({"jsonrpc":"2.0","id":"fetchflow","method":"aria2."+method,
                 "params":["token:"+self.secret,*params]}).encode(),
             headers={"Content-Type":"application/json"})
-        with self.opener.open(req,timeout=0.6) as resp:
-            data=json.load(resp)
+        try:
+            with self.opener.open(req,timeout=0.6) as resp:data=json.load(resp)
+        except HTTPError as exc:
+            # aria2 uses HTTP 400 for JSON-RPC errors (including a removed GID).
+            # Keep the specific RPC message; do not mask it with generic HTTP status.
+            try:
+                data=json.loads(exc.read(65536))
+            except (ValueError,OSError):
+                raise exc
+            if not isinstance(data,dict) or "error" not in data:raise exc
         if "error" in data: raise RuntimeError(data["error"].get("message","RPC error"))
         return data["result"]
     def ready(self):

@@ -122,11 +122,13 @@ class Controller:
                     if not delete_cache and not completed and control.is_file() and not control.is_symlink():
                         shutil.copy2(control,backup)
                     if st["status"] not in terminal:
-                        try:self.engine.call("forceRemove",gid)
+                        acknowledged=False
+                        try:
+                            self.engine.call("forceRemove",gid);acknowledged=True
                         except Exception:
                             if status()["status"] not in terminal:raise
                         st=wait_terminal(terminal)
-                        uncertain=bool(st.get("missing"));completed=completed or st["status"]=="complete"
+                        uncertain=bool(st.get("missing")) and not acknowledged;completed=completed or st["status"]=="complete"
                 self.forget_gid(t)
             if completed:
                 t.update(status="complete",intent="none",speed=0,conn=0,gid=None)

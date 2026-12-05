@@ -42,4 +42,17 @@ class EngineTests(unittest.TestCase):
             self.assertEqual(received[0]["params"][0],"token:test")
             self.assertEqual(received[0]["params"][2]["split"],"16")
         finally: server.shutdown(); server.server_close(); thread.join()
+    def test_rpc_http_400_preserves_json_error(self):
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                reply=json.dumps({"jsonrpc":"2.0","id":"test","error":{"code":1,"message":"GID 1234 is not found"}}).encode()
+                self.send_response(400);self.end_headers();self.wfile.write(reply)
+            def log_message(self,*args):pass
+        server=HTTPServer(("127.0.0.1",0),Handler)
+        thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+        try:
+            e=Engine.__new__(Engine);e.port=server.server_port;e.secret="test";e.opener=build_opener(ProxyHandler({}))
+            with self.assertRaisesRegex(RuntimeError,"GID 1234 is not found"):e.status("1234")
+        finally:server.shutdown();server.server_close();thread.join()
 if __name__=="__main__": unittest.main()
