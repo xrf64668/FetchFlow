@@ -5,6 +5,10 @@ ROOT=Path(__file__).resolve().parent.parent
 os.chdir(ROOT)
 BIN=ROOT/"bin"; dist=ROOT/"dist"; output=ROOT/"release"; output.mkdir(exist_ok=True)
 def cmd(*args): subprocess.run([str(x) for x in args],check=True)
+def verify(executable,flag,report):
+    try:cmd(executable,flag,report)
+    finally:
+        if report.exists():print(report.read_text(encoding="utf-8"),flush=True)
 def main():
     cmd(sys.executable,"build/prepare.py")
     cmd(sys.executable,"build/icon.py")
@@ -20,16 +24,16 @@ def main():
         cmd(*args,"app.py")
         exe=dist/f"{name}.exe"
         report=output/"windows-selftest.json"
-        cmd(exe,"--self-test",report)
-        cmd(exe,"--ui-self-test",output/"windows-ui-selftest.json")
+        verify(exe,"--self-test",report)
+        verify(exe,"--ui-self-test",output/"windows-ui-selftest.json")
         shutil.copy2(exe,output/"FetchFlow-1.3.1-Windows-x64.exe")
     elif sys.platform=="darwin":
         args+=["--onedir","--icon",str(ROOT/"assets/icon.icns"),"--osx-bundle-identifier","com.fetchflow.app","--target-arch",platform.machine()]
         cmd(*args,"app.py")
         app=dist/f"{name}.app"
         report=output/"mac-selftest.json"
-        cmd(app/"Contents"/"MacOS"/name,"--self-test",report)
-        cmd(app/"Contents"/"MacOS"/name,"--ui-self-test",output/"mac-ui-selftest.json")
+        verify(app/"Contents"/"MacOS"/name,"--self-test",report)
+        verify(app/"Contents"/"MacOS"/name,"--ui-self-test",output/"mac-ui-selftest.json")
         cmd("codesign","--verify","--deep","--strict",app)
         # Ensure the copied aria2 has no unresolved absolute third-party dependencies.
         for p in app.rglob("*"):

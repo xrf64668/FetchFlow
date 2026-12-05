@@ -5,7 +5,7 @@ class Fake:
     def __init__(self):self.calls=[];self.s={"status":"active","totalLength":"100","completedLength":"20","downloadSpeed":"5","connections":"4"};self.n=0
     def add(self,t):self.n+=1;self.calls.append(("add",t["name"]));self.s["status"]="active";return str(self.n)
     def status(self,gid):return dict(self.s)
-    def call(self,method,gid):
+    def call(self,method,gid,*args):
         self.calls.append((method,gid))
         if method=="forcePause":self.s["status"]="paused"
         if method=="unpause":self.s["status"]="active"

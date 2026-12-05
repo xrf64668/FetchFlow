@@ -109,11 +109,14 @@ class Controller:
                 st=status();uncertain=bool(st.get("missing"));completed=completed or st["status"]=="complete"
                 if st["status"] not in terminal:
                     owned=int(st.get("completedLength",0))>0 or (st["status"]=="active" and int(st.get("totalLength",0))>0)
+                    if not delete_cache:
+                        # aria2 otherwise may discard its control file on removal.
+                        self.engine.call("changeOption",gid,{"force-save":"true"})
                     if not delete_cache and st["status"]!="paused":
                         try:self.engine.call("forcePause",gid)
                         except Exception:
                             if status()["status"] not in terminal|{"paused"}:raise
-                        st=wait_terminal(terminal|{"paused"})
+                        st=wait_terminal(terminal|{"paused"});uncertain=bool(st.get("missing"))
                     completed=completed or st["status"]=="complete"
                     had_control=had_control or (control.is_file() and not control.is_symlink())
                     if not delete_cache and not completed and control.is_file() and not control.is_symlink():
