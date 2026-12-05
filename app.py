@@ -154,12 +154,107 @@ class TaskCard(ctk.CTkFrame):
             self.error.configure(text=err[:240]);self.error.grid(row=3,column=0,columnspan=2,sticky="ew",padx=18,pady=(0,10))
         else:self.error.grid_remove()
 
+class LogPage(ctk.CTkFrame):
+    """Persistent in-window log view. No refresh work while hidden."""
+    CHOICES={"应用日志":"app.log","aria2 内核":"aria2.log","上次内核日志":"aria2.previous.log","内核启动输出":"aria2-console.log","卡顿诊断":"hang.log"}
+    def __init__(self,parent,app):
+        super().__init__(parent,fg_color=BG,corner_radius=0)
+        self.app=app;self.directory=app.store/"logs";self.active=False;self._job=None
+        self._reading=False;self._out=queue.Queue();self._last_request=0;self.current="";self.displayed_source=None
+        self.grid_columnconfigure(0,weight=1);self.grid_rowconfigure(2,weight=1)
+        top=ctk.CTkFrame(self,fg_color="transparent");top.grid(row=0,column=0,sticky="ew",padx=26,pady=(25,12))
+        label(top,"运行日志",26,TEXT,"bold",anchor="w").pack(side="left")
+        bar=ctk.CTkFrame(self,fg_color="transparent");bar.grid(row=1,column=0,sticky="ew",padx=28,pady=(0,12))
+        self.selected=tk.StringVar(value="应用日志");self.auto=tk.BooleanVar(value=True)
+        self.menu=ctk.CTkOptionMenu(bar,values=list(self.CHOICES),variable=self.selected,width=145,command=self.select_source)
+        self.menu.pack(side="left")
+        ctk.CTkSwitch(bar,text="自动刷新",variable=self.auto,font=font(12),command=self.auto_changed).pack(side="left",padx=12)
+        self.box=ctk.CTkTextbox(self,corner_radius=12,border_width=1,border_color=BORDER,fg_color=CARD,wrap="none",font=ctk.CTkFont(family="Menlo" if sys.platform=="darwin" else "Consolas",size=11))
+        self.box.grid(row=2,column=0,sticky="nsew",padx=26,pady=(0,10));self.box.configure(state="disabled")
+        footer=ctk.CTkFrame(self,fg_color="transparent");footer.grid(row=3,column=0,sticky="ew",padx=26,pady=(0,16))
+        self.note=label(footer,"最近日志 · 敏感链接参数已隐藏",11,MUTED);self.note.pack(side="left")
+        btn(footer,"打开目录",lambda:app.open_folder({"directory":str(self.directory)}),width=76).pack(side="right")
+        self.export_button=btn(footer,"导出",self.export,width=65);self.export_button.pack(side="right",padx=6)
+        self.copy_button=btn(footer,"复制",self.copy,width=65);self.copy_button.pack(side="right")
+        btn(footer,"刷新",self.request,width=65).pack(side="right",padx=6)
+        self._set_ready(False)
+    def _set_ready(self,ready):
+        state="normal" if ready else "disabled"
+        self.copy_button.configure(state=state);self.export_button.configure(state=state)
+    def activate(self):
+        if self.active:return
+        self.active=True;self.request();self._schedule(100)
+    def deactivate(self):
+        self.active=False
+        if self._job is not None:
+            try:self.after_cancel(self._job)
+            except tk.TclError:pass
+            self._job=None
+    def _schedule(self,delay=250):
+        if self.active and self._job is None:self._job=self.after(delay,self._update)
+    def select_source(self,name):
+        self.selected.set(name);self.displayed_source=None;self.current="";self._set_ready(False)
+        self._render("正在读取…",True);self.request()
+    def auto_changed(self):
+        if self.auto.get():self.request()
+    def request(self):
+        if not self.active or self._reading:return
+        self._reading=True;self._last_request=time.monotonic();name=self.selected.get()
+        def read():
+            try:
+                p=self.directory/self.CHOICES[name]
+                if name=="aria2 内核" and not p.exists():p=self.app.store/"aria2.log"
+                value=redact(tail(p))
+            except Exception as e:value=f"读取日志失败：{e}"
+            self._out.put((name,value))
+        threading.Thread(target=read,daemon=True,name="LogReader").start()
+    def _render(self,value,reset=False):
+        # Follow the tail only if already at the bottom (or choosing a new source).
+        try:
+            x=self.box._textbox.xview()[0];y,last=self.box._textbox.yview()
+        except (tk.TclError,IndexError):x=0;y=0;last=1
+        self.box.configure(state="normal");self.box.delete("1.0","end");self.box.insert("end",value)
+        if reset or last>.995:self.box.see("end")
+        else:self.box._textbox.yview_moveto(y)
+        self.box._textbox.xview_moveto(0 if reset else x);self.box.configure(state="disabled")
+    def _update(self):
+        self._job=None
+        if not self.active:return
+        try:
+            name,value=self._out.get_nowait();self._reading=False
+            if name==self.selected.get():
+                changed=self.displayed_source!=name
+                if changed or value!=self.current:self._render(value,changed)
+                self.current=value;self.displayed_source=name;self._set_ready(True)
+            else:self.request()
+        except queue.Empty:pass
+        except Exception as e:
+            if self.app.worker:self.app.worker.log.error("日志页面刷新失败：%s",e)
+        finally:
+            if self.auto.get() and not self._reading and time.monotonic()-self._last_request>=1.5:self.request()
+            self._schedule()
+    def copy(self):
+        if self.displayed_source!=self.selected.get():return
+        self.clipboard_clear();self.clipboard_append(self.current);self.note.configure(text="日志已复制")
+    def export(self):
+        if self.displayed_source!=self.selected.get():return
+        p=self.app.native_dialog(filedialog.asksaveasfilename,parent=self.app.root,defaultextension=".txt",initialfile="FetchFlow-"+self.CHOICES[self.selected.get()]+".txt",filetypes=[("日志文本","*.txt")])
+        if p:
+            content=self.current
+            def write():
+                try:Path(p).write_text(content,encoding="utf-8")
+                except Exception as e:
+                    if self.app.worker:self.app.worker.log.error("导出日志失败: %s",e)
+            threading.Thread(target=write,daemon=True).start()
+    def destroy(self):
+        self.deactivate();super().destroy()
+
 class App:
     def __init__(self,root,start_worker=True):
         self.root=root;root.title("FetchFlow");root.geometry("1120x720");root.minsize(880,580);root.configure(fg_color=BG)
         self.store=data_dir();self.tasks=[];self.worker=None;self.ready=False;self.version="";self.closing=False
-        self.filter="all";self.cards={};self.pending=set();self.update_queue=queue.Queue();self.checking=False;self.dialog=None
-        self.directory=str(Path.home()/"Downloads");self.threads=16;self.log_dialog=None;self.log_queue=queue.Queue()
+        self.filter="all";self.page="tasks";self.cards={};self.pending=set();self.update_queue=queue.Queue();self.checking=False;self.dialog=None
+        self.directory=str(Path.home()/"Downloads");self.threads=16;self.log_page=None
         self.add_request=None;self.add_button=None;self.nav_signature=None;self.engine_signature=None;self.heartbeat=time.monotonic();self.watch_stop=threading.Event();self.modal_depth=0;self.update_dialog=None
         self.build();root.protocol("WM_DELETE_WINDOW",self.close)
         if start_worker:
@@ -211,9 +306,10 @@ class App:
             b.grid(row=i+2,column=0,sticky="ew",padx=12,pady=2);self.nav[key]=b
         self.engine_label=label(side,"内核启动中",12,MUTED,anchor="w");self.engine_label.grid(row=8,column=0,sticky="ew",padx=18,pady=(8,4))
         self.update_button=btn(side,"检查内核更新",self.check_update,width=160);self.update_button.grid(row=9,column=0,padx=14,pady=(0,9),sticky="ew")
-        btn(side,"运行日志",self.show_logs,width=160).grid(row=10,column=0,padx=14,pady=(0,9),sticky="ew")
-        label(side,"v1.4.1",11,MUTED).grid(row=11,column=0,pady=(0,18))
-        main=ctk.CTkFrame(r,fg_color=BG,corner_radius=0);main.grid(row=0,column=1,sticky="nsew");main.grid_columnconfigure(0,weight=1);main.grid_rowconfigure(2,weight=1)
+        self.log_nav=btn(side,"运行日志",self.show_logs,width=160);self.log_nav.grid(row=10,column=0,padx=14,pady=(0,9),sticky="ew")
+        label(side,"v1.4.2",11,MUTED).grid(row=11,column=0,pady=(0,18))
+        self.workspace=ctk.CTkFrame(r,fg_color=BG,corner_radius=0);self.workspace.grid(row=0,column=1,sticky="nsew");self.workspace.grid_columnconfigure(0,weight=1);self.workspace.grid_rowconfigure(0,weight=1)
+        main=ctk.CTkFrame(self.workspace,fg_color=BG,corner_radius=0);self.task_page=main;main.grid(row=0,column=0,sticky="nsew");main.grid_columnconfigure(0,weight=1);main.grid_rowconfigure(2,weight=1)
         head=ctk.CTkFrame(main,fg_color="transparent");head.grid(row=0,column=0,sticky="ew",padx=26,pady=(25,12));head.grid_columnconfigure(0,weight=1)
         self.heading=label(head,"全部任务",26,TEXT,"bold",anchor="w");self.heading.grid(row=0,column=0,sticky="w")
         btn(head,"＋ 新建下载",self.new_download,True,width=130).grid(row=0,column=1,sticky="e")
@@ -253,7 +349,9 @@ class App:
         if kind=="added":
             self.add_request=None
             if self.dialog and self.dialog.winfo_exists():self.dialog.destroy()
-            self.switch("all");return
+            if self.page=="tasks":self.switch("all")
+            else:self.refresh()
+            return
         if kind=="batch_added":
             request,summary=args
             if request!=self.add_request:return
@@ -265,7 +363,8 @@ class App:
             text=" · ".join(parts);self.footer.configure(text=text)
             if added:
                 if self.dialog and self.dialog.winfo_exists():self.dialog.destroy()
-                self.switch("all")
+                if self.page=="tasks":self.switch("all")
+                else:self.refresh()
             elif self.add_button and self.add_button.winfo_exists():self.add_button.configure(state="normal")
             if not added or any(summary[k] for k in ("duplicates","invalid","existing","renamed","errors")):
                 self.native_dialog(messagebox.showinfo,"批量添加结果",text,parent=self.root)
@@ -284,6 +383,9 @@ class App:
                 self.add_request=None
                 if self.add_button and self.add_button.winfo_exists():self.add_button.configure(state="normal")
     def switch(self,key):
+        if self.page=="logs":
+            if self.log_page:self.log_page.deactivate();self.log_page.grid_remove()
+            self.page="tasks";self.task_page.grid()
         self.filter=key;self.refresh()
     def refresh(self):
         counts={"all":len(self.tasks),"running":0,"paused":0,"complete":0,"error":0}
@@ -293,11 +395,15 @@ class App:
             if k in counts:counts[k]+=1
             speed+=t.get("speed",0)
         names={"all":"全部任务","running":"下载中","paused":"已暂停","complete":"已完成","error":"需要处理"}
-        nav_signature=(self.filter,tuple(counts.items()))
+        nav_signature=(self.page,self.filter,tuple(counts.items()))
         if nav_signature!=self.nav_signature:
             self.nav_signature=nav_signature
-            for k,b in self.nav.items():b.configure(text=f"{names[k]}  {counts[k]}",fg_color=SOFT if k==self.filter else "transparent",text_color=BLUE if k==self.filter else TEXT)
+            for k,b in self.nav.items():
+                selected=self.page=="tasks" and k==self.filter
+                b.configure(text=f"{names[k]}  {counts[k]}",fg_color=SOFT if selected else "transparent",text_color=BLUE if selected else TEXT)
+            self.log_nav.configure(fg_color=SOFT if self.page=="logs" else ("#F0F0F3","#39393E"),text_color=BLUE if self.page=="logs" else TEXT)
             self.heading.configure(text=names[self.filter])
+        if self.page=="logs":return
         summary=f"{counts['all']} 个任务  ·  {counts['running']} 个正在传输  ·  总速度 {human(speed,True)}"
         if self.summary.cget("text")!=summary:self.summary.configure(text=summary)
         visible=[]
@@ -402,58 +508,10 @@ class App:
         ctk.CTkButton(actions,text="删除缓存并移除",command=lambda:choose(True),height=36,width=150,corner_radius=9,fg_color="#D9363E",hover_color="#BA242B",text_color="#FFFFFF",font=font(13,"bold")).pack(side="right")
         btn(actions,"仅移除记录",lambda:choose(False),width=120).pack(side="right",padx=8)
     def show_logs(self):
-        if self.log_dialog and self.log_dialog.winfo_exists():self.log_dialog.focus_force();return
-        d=ctk.CTkToplevel(self.root);self.log_dialog=d;d.title("FetchFlow · 运行日志");d.geometry("850x560");d.minsize(640,420)
-        d.configure(fg_color=BG);d.grid_columnconfigure(0,weight=1);d.grid_rowconfigure(2,weight=1)
-        top=ctk.CTkFrame(d,fg_color="transparent");top.grid(row=0,column=0,sticky="ew",padx=20,pady=(20,8))
-        label(top,"运行日志",22,TEXT,"bold").pack(side="left")
-        choices={"应用日志":"app.log","aria2 内核":"aria2.log","上次内核日志":"aria2.previous.log","内核启动输出":"aria2-console.log","卡顿诊断":"hang.log"}
-        selected=tk.StringVar(value="应用日志");auto=tk.BooleanVar(value=True)
-        bar=ctk.CTkFrame(d,fg_color="transparent");bar.grid(row=1,column=0,sticky="ew",padx=20,pady=(0,8))
-        menu=ctk.CTkOptionMenu(bar,values=list(choices),variable=selected,width=145,command=lambda _:request());menu.pack(side="left")
-        ctk.CTkSwitch(bar,text="自动刷新",variable=auto,font=font(12)).pack(side="left",padx=12)
-        box=ctk.CTkTextbox(d,corner_radius=12,border_width=1,border_color=BORDER,fg_color=CARD,wrap="none",font=ctk.CTkFont(family="Menlo" if sys.platform=="darwin" else "Consolas",size=11))
-        box.grid(row=2,column=0,sticky="nsew",padx=20,pady=(0,10));box.configure(state="disabled")
-        footer=ctk.CTkFrame(d,fg_color="transparent");footer.grid(row=3,column=0,sticky="ew",padx=20,pady=(0,16))
-        directory=self.store/"logs";label(footer,"最近日志 · 敏感链接参数已隐藏",11,MUTED).pack(side="left")
-        reading=False;out=queue.Queue();current=""
-        def request():
-            nonlocal reading
-            if reading:return
-            reading=True;name=selected.get()
-            def read():
-                p=directory/choices[name]
-                # Old versions stored aria2.log outside the logs folder.
-                if name=="aria2 内核" and not p.exists():p=self.store/"aria2.log"
-                out.put((name,redact(tail(p))))
-            threading.Thread(target=read,daemon=True).start()
-        def update():
-            nonlocal reading,current
-            if not d.winfo_exists():return
-            try:
-                name,value=out.get_nowait();reading=False
-                if name==selected.get() and value!=current:
-                    current=value;box.configure(state="normal");box.delete("1.0","end");box.insert("end",value);box.see("end");box.configure(state="disabled")
-                elif name!=selected.get():request()
-            except queue.Empty:pass
-            if auto.get() and not reading:request()
-            d.after(1500,update)
-        def copy():
-            d.clipboard_clear();d.clipboard_append(current)
-        def export():
-            p=self.native_dialog(filedialog.asksaveasfilename,parent=d,defaultextension=".txt",initialfile="FetchFlow-"+choices[selected.get()]+".txt",filetypes=[("日志文本","*.txt")])
-            if p:
-                content=current
-                def write():
-                    try:Path(p).write_text(content,encoding="utf-8")
-                    except Exception as e:
-                        if self.worker:self.worker.log.error("导出日志失败: %s",e)
-                threading.Thread(target=write,daemon=True).start()
-        btn(footer,"打开目录",lambda:self.open_folder({"directory":str(directory)}),width=76).pack(side="right")
-        btn(footer,"导出",export,width=65).pack(side="right",padx=6)
-        btn(footer,"复制",copy,width=65).pack(side="right")
-        btn(footer,"刷新",request,width=65).pack(side="right",padx=6)
-        request();d.after(100,update)
+        if self.page=="logs":return
+        if self.log_page is None:self.log_page=LogPage(self.workspace,self)
+        self.task_page.grid_remove();self.log_page.grid(row=0,column=0,sticky="nsew")
+        self.page="logs";self.log_page.activate();self.refresh()
     def check_update(self):
         if self.checking:return
         if not self.version:self.native_dialog(messagebox.showinfo,"内核","请等待内核启动。",parent=self.root);return
@@ -497,7 +555,9 @@ class App:
         if show_link:btn(actions,"官方发布页",lambda:webbrowser.open(RELEASES),width=110).pack(side="right",padx=8)
     def close(self):
         if self.closing:return
-        self.closing=True;self.watch_stop.set();self.footer.configure(text="正在后台保存断点并退出…");self.refresh()
+        self.closing=True;self.watch_stop.set();
+        if self.log_page:self.log_page.deactivate()
+        self.footer.configure(text="正在后台保存断点并退出…");self.refresh()
         if not self.worker:self.root.destroy();return
         self.worker.stop()
         def check():
@@ -553,7 +613,22 @@ if __name__=="__main__":
                 assert app.add_button.cget("text")=="开始下载"
                 assert app._filename_input.cget("state")=="normal"
                 app.dialog.destroy();report["batch_dialog"]=True
-                app.show_logs();root.update_idletasks();assert app.log_dialog.winfo_exists();app.log_dialog.destroy()
+                app.store=Path(folder);(app.store/"logs").mkdir(exist_ok=True)
+                (app.store/"logs/app.log").write_text("test runtime https://example.org/a?secret=abc",encoding="utf-8")
+                (app.store/"logs/hang.log").write_text("test diagnostic",encoding="utf-8")
+                before_windows=[w for w in root.winfo_children() if isinstance(w,ctk.CTkToplevel)]
+                app.show_logs();log_page=app.log_page
+                wait_for(lambda:log_page.winfo_ismapped() and not app.task_page.winfo_ismapped(),"Log view not in main window")
+                wait_for(lambda:log_page.displayed_source=="应用日志","Log page failed to read app.log")
+                assert "test runtime" in log_page.current and "secret=abc" not in log_page.current
+                assert [w for w in root.winfo_children() if isinstance(w,ctk.CTkToplevel)]==before_windows
+                log_page.auto.set(False);log_page.select_source("卡顿诊断")
+                wait_for(lambda:log_page.displayed_source=="卡顿诊断" and "test diagnostic" in log_page.current,"Log source selection failed")
+                app.switch("all")
+                wait_for(lambda:app.task_page.winfo_ismapped() and not log_page.winfo_ismapped(),"Task page failed to return")
+                assert not log_page.active and log_page._job is None and t["id"] in app.cards
+                app.show_logs();assert app.log_page is log_page and not log_page.auto.get()
+                app.switch("all");report["integrated_log_page"]=True;report["log_refresh_suspends_when_hidden"]=True
                 def simulated_modal():
                     assert app.modal_depth==1
                     raise ValueError("simulated native dialog error")

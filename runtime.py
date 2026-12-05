@@ -153,7 +153,7 @@ class Runtime:
         self.persist()
     def run(self):
         try:
-            self.log.info("FetchFlow 1.4.1 后台服务启动")
+            self.log.info("FetchFlow 1.4.2 后台服务启动")
             state=load_state(self.statefile);self.controller=Controller(state.get("tasks",[]));self.directory=state.get("directory",self.directory);self.threads=state.get("threads",16)
             self.log.info("已读取 %s 个历史任务",len(self.controller.tasks));self.publish()
             next_tick=0
