@@ -78,7 +78,7 @@ class AutoHidingTaskList(ctk.CTkFrame):
         except tk.TclError:pass
     def _queue_visibility(self,event=None):
         if self._visibility_job is not None:
-            try:self.after_cancel(self._visibility_job)
+            try:self._parent_canvas.after_cancel(self._visibility_job)
             except tk.TclError:pass
         # Root-owned timer survives child card destruction; recompute after geometry settles.
         self._visibility_job=self._parent_canvas.after(30,self._sync_visibility)
@@ -104,7 +104,7 @@ class AutoHidingTaskList(ctk.CTkFrame):
         except (tk.TclError,ValueError):pass
     def destroy(self):
         if self._visibility_job is not None:
-            try:self.after_cancel(self._visibility_job)
+            try:self._parent_canvas.after_cancel(self._visibility_job)
             except tk.TclError:pass
         super().destroy()
 
