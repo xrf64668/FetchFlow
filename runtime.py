@@ -89,10 +89,13 @@ class Runtime:
                     if t.get("intent")=="run" and t["status"]!="paused":self.controller.pause(t)
                     else:self.controller.resume(t)
                 else:
-                    if t.get("gid") and t["status"]!="complete":raise ValueError("为保护断点，请暂停任务并重启软件后再移除记录。")
-                    self.controller.forget_gid(t);self.controller.tasks.remove(t);self.log.info("移除任务记录 %s（不删除文件）",id[:8])
+                    deletion=bool(args[1]) if len(args)>1 else False
+                    result=self.controller.remove(t,deletion)
+                    self.log.info("移除任务 %s；清理缓存：%s；保留已完成文件：%s",id[:8],", ".join(result["cache_removed"]) or "无",result["completed_preserved"])
+                    self.emit("notice","任务已移除，已删除下载缓存" if result["cache_removed"] else "任务已移除，文件已保留" if not deletion or result["completed_preserved"] else "任务已移除，无剩余缓存")
                 self.event_changes(before);self.persist(True);self.emit("done",id)
-            except Exception as e:self.log.error("%s 操作失败: %s",kind,e);self.emit("error",id,str(e))
+            except Exception as e:
+                self.log.error("%s 操作失败: %s",kind,e);self.dirty=True;self.persist(True);self.emit("error",id,str(e))
     def start_engine(self):
         self.log.info("启动内置 aria2")
         exe=self.engine_lookup()
@@ -131,7 +134,7 @@ class Runtime:
         self.persist()
     def run(self):
         try:
-            self.log.info("FetchFlow 1.3.0 后台服务启动")
+            self.log.info("FetchFlow 1.3.1 后台服务启动")
             state=load_state(self.statefile);self.controller=Controller(state.get("tasks",[]));self.directory=state.get("directory",self.directory);self.threads=state.get("threads",16)
             self.log.info("已读取 %s 个历史任务",len(self.controller.tasks));self.publish()
             next_tick=0

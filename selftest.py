@@ -67,7 +67,22 @@ def run(report):
             wait(c,lambda:t["status"]=="complete",60)
             assert any(x>0 for x in control["ranges"]),control
             assert hashlib.sha256((Path(folder)/"sample.bin").read_bytes()).digest()==hashlib.sha256(payload).digest()
-            result.update(ok=True,network_recovery=True,range_resume=True,sha256=True)
+            result.update(network_recovery=True,range_resume=True,sha256=True)
+            # Completed files are never treated as temporary cache.
+            c.remove(t,True);assert (Path(folder)/"sample.bin").exists()
+            # Remove a real paused GID without restarting, preserving its control file.
+            keep=new_task(f"http://127.0.0.1:{server.server_port}/sample",folder,"keep.bin",1);c.add(keep)
+            wait(c,lambda:keep["done"]>=524288);c.pause(keep);wait(c,lambda:engine.status(keep["gid"])["status"]=="paused")
+            c.remove(keep,False);assert not c.tasks
+            assert (Path(folder)/"keep.bin").exists();assert (Path(folder)/"keep.bin.aria2").exists()
+            result["remove_preserves_partial"]=True
+            # Delete just the selected paused task's cache and confirm no other bytes are affected.
+            delete=new_task(f"http://127.0.0.1:{server.server_port}/sample",folder,"delete.bin",1);c.add(delete)
+            wait(c,lambda:delete["done"]>=524288);c.pause(delete);wait(c,lambda:engine.status(delete["gid"])["status"]=="paused")
+            deleted=c.remove(delete,True)
+            assert not c.tasks and not (Path(folder)/"delete.bin").exists() and not (Path(folder)/"delete.bin.aria2").exists()
+            assert (Path(folder)/"keep.bin").exists() and (Path(folder)/"sample.bin").exists()
+            result.update(ok=True,remove_paused_cache=True,completed_preserved=True,cache_files=deleted["cache_removed"])
             engine.close();engine=None
     except Exception as e:result.update(ok=False,error=str(e))
     finally:

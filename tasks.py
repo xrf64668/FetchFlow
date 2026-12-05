@@ -1,5 +1,5 @@
 """Persistent download state and recovery policy for FetchFlow."""
-import time, uuid, os
+import time, uuid, os, shutil, tempfile
 from pathlib import Path
 from engine import validate_url, validate_name, filename
 RUNNING={"starting","active","waiting","retrying","stopped"}
@@ -73,6 +73,74 @@ class Controller:
             self.forget_gid(t)
         t.update(status="waiting",gid=None)
         self.launch(t)
+    def remove(self,t,delete_cache=False,timeout=7):
+        """Stop this GID before touching files; never remove a completed download."""
+        if t not in self.tasks:raise ValueError("任务不存在")
+        validate_name(t["name"])
+        f=target(t);control=Path(str(f)+".aria2")
+        gid=t.get("gid");completed=t["status"]=="complete";owned=False;uncertain=False
+        def exists(p):return os.path.lexists(p)
+        def verify_file(p):
+            if exists(p) and (p.is_symlink() or not p.is_file()):
+                raise ValueError(f"不是安全的普通下载文件，未删除：{p.name}")
+        if delete_cache and not completed:
+            verify_file(f);verify_file(control)
+        had_control=control.is_file() and not control.is_symlink()
+        def status():
+            try:return self.engine.status(gid)
+            except Exception as e:
+                msg=str(e).lower()
+                if ("gid" in msg and ("not found" in msg or "does not exist" in msg)) or "no such download" in msg:
+                    return {"status":"removed","missing":True}
+                raise
+        def wait_terminal(allowed):
+            deadline=time.monotonic()+timeout
+            while True:
+                st=status()
+                if st["status"] in allowed:return st
+                if time.monotonic()>=deadline:raise TimeoutError("内核尚未停止任务，请稍后重试；未删除缓存。")
+                time.sleep(.12)
+        terminal={"complete","error","removed"}
+        # Preserve a paused control file in case the engine discards it on removal.
+        with tempfile.TemporaryDirectory(prefix="fetchflow-remove-") as temp:
+            backup=Path(temp)/"control"
+            if gid:
+                if not self.engine:raise RuntimeError("内核尚未连接，请稍后重试；未删除缓存。")
+                st=status();uncertain=bool(st.get("missing"));completed=completed or st["status"]=="complete"
+                if st["status"] not in terminal:
+                    owned=int(st.get("completedLength",0))>0 or (st["status"]=="active" and int(st.get("totalLength",0))>0)
+                    if not delete_cache and st["status"]!="paused":
+                        try:self.engine.call("forcePause",gid)
+                        except Exception:
+                            if status()["status"] not in terminal|{"paused"}:raise
+                        st=wait_terminal(terminal|{"paused"})
+                    completed=completed or st["status"]=="complete"
+                    had_control=had_control or (control.is_file() and not control.is_symlink())
+                    if not delete_cache and not completed and control.is_file() and not control.is_symlink():
+                        shutil.copy2(control,backup)
+                    if st["status"] not in terminal:
+                        try:self.engine.call("forceRemove",gid)
+                        except Exception:
+                            if status()["status"] not in terminal:raise
+                        st=wait_terminal(terminal)
+                        uncertain=bool(st.get("missing"));completed=completed or st["status"]=="complete"
+                self.forget_gid(t)
+            if completed:
+                t.update(status="complete",intent="none",speed=0,conn=0,gid=None)
+            else:
+                t.update(status="paused",intent="pause",speed=0,conn=0,gid=None,retry_at=0)
+            removed=[]
+            if delete_cache and not completed:
+                verify_file(f);verify_file(control)
+                if exists(f) and not (control.is_file() or (not uncertain and (had_control or owned))):
+                    raise ValueError("目标文件没有可确认的断点记录，为避免误删已有文件，已保留文件。可选择仅移除记录。")
+                for p in (f,control):
+                    if exists(p):
+                        p.unlink();removed.append(p.name)
+            elif not completed and backup.is_file() and not exists(control):
+                shutil.copy2(backup,control)
+            self.tasks.remove(t)
+            return {"cache_removed":removed,"completed_preserved":completed}
     def forget_gid(self,t):
         if t.get("gid") and self.engine:
             try: self.engine.call("removeDownloadResult",t["gid"])

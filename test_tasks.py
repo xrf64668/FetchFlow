@@ -9,6 +9,7 @@ class Fake:
         self.calls.append((method,gid))
         if method=="forcePause":self.s["status"]="paused"
         if method=="unpause":self.s["status"]="active"
+        if method=="forceRemove":self.s["status"]="removed"
 class Tests(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
@@ -37,5 +38,36 @@ class Tests(unittest.TestCase):
     def test_retry_paused(self):
         self.e.s.update(status="error",errorCode="19");self.c.poll()
         self.c.pause(self.t);self.now+=100;self.c.poll();self.assertEqual(self.e.n,1)
+    def make_partial(self):
+        p=Path(self.tmp.name)/"a.iso";p.write_bytes(b"partial");control=Path(str(p)+".aria2");control.write_bytes(b"checkpoint");return p,control
+    def test_remove_paused_and_cache(self):
+        p,control=self.make_partial();sentinel=Path(self.tmp.name)/"keep.txt";sentinel.write_text("keep")
+        self.c.pause(self.t);result=self.c.remove(self.t,True)
+        self.assertIn(("forceRemove","1"),self.e.calls);self.assertNotIn(self.t,self.c.tasks)
+        self.assertFalse(p.exists());self.assertFalse(control.exists());self.assertTrue(sentinel.exists())
+        self.assertEqual(set(result["cache_removed"]),{"a.iso","a.iso.aria2"})
+    def test_remove_active_without_restart(self):
+        p,control=self.make_partial();self.c.remove(self.t,True)
+        self.assertFalse(p.exists());self.assertFalse(control.exists());self.assertFalse(self.c.tasks)
+    def test_remove_preserve_partial(self):
+        p,control=self.make_partial();self.c.pause(self.t);self.c.remove(self.t,False)
+        self.assertTrue(p.exists());self.assertTrue(control.exists());self.assertFalse(self.c.tasks)
+    def test_remove_complete_preserves_file(self):
+        p,control=self.make_partial();control.unlink();self.e.s.update(status="complete",completedLength="100");self.c.poll()
+        result=self.c.remove(self.t,True);self.assertTrue(p.exists());self.assertTrue(result["completed_preserved"])
+    def test_unowned_file_protected(self):
+        p=Path(self.tmp.name)/"a.iso";p.write_text("do not delete")
+        self.t.update(gid=None,status="error",intent="none")
+        with self.assertRaises(ValueError):self.c.remove(self.t,True)
+        self.assertTrue(p.exists());self.assertIn(self.t,self.c.tasks)
+    def test_failed_stop_preserves_files(self):
+        p,control=self.make_partial()
+        original=self.e.call
+        def call(method,gid):
+            if method=="forceRemove":return "ok"
+            return original(method,gid)
+        self.e.call=call
+        with self.assertRaises(TimeoutError):self.c.remove(self.t,True,timeout=0)
+        self.assertTrue(p.exists());self.assertTrue(control.exists());self.assertIn(self.t,self.c.tasks)
     def test_retry_codes(self):self.assertTrue(retryable("6"));self.assertFalse(retryable("3"))
 if __name__=="__main__":unittest.main()

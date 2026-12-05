@@ -70,6 +70,7 @@ class TaskCard(ctk.CTkFrame):
         self.detail.configure(text=detail)
         self.action.configure(text="继续" if t.get("intent")!="run" or st=="paused" else "暂停",state="disabled" if st=="complete" or t["id"] in self.app.pending or self.app.closing else "normal",
                               fg_color=BLUE if st in ("paused","error") else ("#F0F0F3","#39393E"),text_color="#FFFFFF" if st in ("paused","error") else TEXT)
+        self.remove.configure(state="disabled" if t["id"] in self.app.pending or self.app.closing else "normal")
         err=t.get("error","")
         if err and st in ("error","retrying"):
             self.error.configure(text=err[:240]);self.error.grid(row=3,column=0,columnspan=2,sticky="ew",padx=18,pady=(0,10))
@@ -122,7 +123,7 @@ class App:
         self.engine_label=label(side,"内核启动中",12,MUTED,anchor="w");self.engine_label.grid(row=8,column=0,sticky="ew",padx=18,pady=(8,4))
         btn(side,"检查内核更新",self.check_update,width=160).grid(row=9,column=0,padx=14,pady=(0,9),sticky="ew")
         btn(side,"运行日志",self.show_logs,width=160).grid(row=10,column=0,padx=14,pady=(0,9),sticky="ew")
-        label(side,"v1.3.0",11,MUTED).grid(row=11,column=0,pady=(0,18))
+        label(side,"v1.3.1",11,MUTED).grid(row=11,column=0,pady=(0,18))
         main=ctk.CTkFrame(r,fg_color=BG,corner_radius=0);main.grid(row=0,column=1,sticky="nsew");main.grid_columnconfigure(0,weight=1);main.grid_rowconfigure(2,weight=1)
         head=ctk.CTkFrame(main,fg_color="transparent");head.grid(row=0,column=0,sticky="ew",padx=26,pady=(25,12));head.grid_columnconfigure(0,weight=1)
         self.heading=label(head,"全部任务",26,TEXT,"bold",anchor="w");self.heading.grid(row=0,column=0,sticky="w")
@@ -242,9 +243,23 @@ class App:
             else:subprocess.Popen(["open" if sys.platform=="darwin" else "xdg-open",p])
         except Exception as e:messagebox.showerror("打开失败",str(e))
     def remove(self,t):
-        if not self.worker or t["id"] in self.pending:return
-        if messagebox.askyesno("移除任务","仅移除任务记录，不删除下载文件。"):
-            self.pending.add(t["id"]);self.worker.send("remove",t["id"]);self.refresh()
+        if not self.worker or t["id"] in self.pending or self.closing:return
+        def submit(delete):
+            self.pending.add(t["id"]);self.worker.send("remove",t["id"],delete);self.refresh()
+        if t["status"]=="complete":
+            if messagebox.askyesno("移除记录","移除此任务记录？已完成的文件不会删除。",parent=self.root):submit(False)
+            return
+        d=ctk.CTkToplevel(self.root);d.title("移除下载任务");d.geometry("530x255");d.resizable(False,False)
+        d.configure(fg_color=CARD);d.transient(self.root);d.grab_set()
+        pad=ctk.CTkFrame(d,fg_color="transparent");pad.pack(fill="both",expand=True,padx=24,pady=20)
+        label(pad,"移除下载任务",21,TEXT,"bold",anchor="w").pack(anchor="w")
+        label(pad,t["name"],13,TEXT,anchor="w",wraplength=475,justify="left").pack(anchor="w",pady=(7,5))
+        label(pad,"删除缓存会同时清理未完成文件和 .aria2 断点记录。此操作不可撤销。",13,MUTED,wraplength=475,justify="left").pack(anchor="w",pady=(0,16))
+        def choose(delete):d.destroy();submit(delete)
+        actions=ctk.CTkFrame(pad,fg_color="transparent");actions.pack(side="bottom",fill="x")
+        btn(actions,"取消",d.destroy,width=74).pack(side="left")
+        ctk.CTkButton(actions,text="删除缓存并移除",command=lambda:choose(True),height=36,width=150,corner_radius=9,fg_color="#D9363E",hover_color="#BA242B",text_color="#FFFFFF",font=font(13,"bold")).pack(side="right")
+        btn(actions,"仅移除记录",lambda:choose(False),width=120).pack(side="right",padx=8)
     def show_logs(self):
         if self.log_dialog and self.log_dialog.winfo_exists():self.log_dialog.focus_force();return
         d=ctk.CTkToplevel(self.root);self.log_dialog=d;d.title("FetchFlow · 运行日志");d.geometry("850x560");d.minsize(640,420)
