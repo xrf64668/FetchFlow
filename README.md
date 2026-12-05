@@ -1,3 +1,50 @@
-# FetchFlow
+# FetchFlow 1.1.0 — 原生安装包构建项目
 
-Cross-platform aria2 download manager.
+目标：打开 DMG 或 EXE 即可使用。最终产物集成 Python 解释器、Tk/Tcl GUI、aria2 下载内核、TLS 证书和内核对应源码。终端用户无需安装 Python、Homebrew 或 aria2。
+
+## 产物（构建成功后）
+- FetchFlow-1.1.0-macOS-arm64.dmg：Apple Silicon Mac（M 系列）
+- FetchFlow-1.1.0-macOS-x86_64.dmg：Intel Mac
+- FetchFlow-1.1.0-Windows-x64.exe：Windows 64 位便携式独立应用（无需安装程序或管理员权限）
+
+从 GitHub Releases 下载对应操作系统的已构建发行文件。
+
+## 推荐：GitHub Actions 自动构建三种版本
+1. 向 main 分支推送变更。
+2. 在仓库 Actions 中查看 Build standalone DMG and EXE（也支持手动运行）。
+3. 等三种系统任务通过，在运行详情底部 Artifacts 下载。每个 ZIP 内含原生文件及真实内核自测 JSON。成功构建的原生文件亦会发布到 Releases。
+4. 使用私有仓库时请确认账户有足够 Actions 配额；macOS runner 可能计费。
+
+## 本地构建（仅构建者安装工具；使用者不需要）
+### Mac
+在目标架构 Mac 上准备 Python 3（python.org 安装包）及 Homebrew，然后运行：
+```bash
+chmod +x build_mac.command
+./build_mac.command
+```
+脚本获取固定版本的官方 aria2 对应源码、安装 Homebrew aria2 构建材料、检查版本、打包运行时及依赖、执行实际本地 HTTP 下载 SHA256 校验、检查签名和 aria2 动态库依赖、生成并校验 DMG。
+
+### Windows x64
+准备 x64 Python 3，双击 build_windows.bat。脚本自动下载 SHA256 验证的官方 aria2 Windows ZIP，集成其 EXE/DLL 和 Python/Tk，运行实际本地 HTTP 下载 SHA256 校验，生成独立 EXE。
+
+产物均位于 release/。
+
+## 内核版本检查
+- 默认内核基准：aria2 1.37.0。
+- 界面右上角通过本机 RPC 获取真正运行的 aria2 版本。
+- 点击「检查内核更新」，通过 HTTPS 请求 aria2 官方 GitHub releases/latest API。
+- 只检查稳定版，按数字版本号比较，显示当前/最新版本、是否有更新。网络失败不会影响现有下载。
+- 检查为只读操作，不自动下载或替换可执行文件。发现更新时，使用重新构建并验证的新 DMG/EXE；这样不会破坏 macOS 应用签名或混用不同架构内核。
+- 新版本打包需要更新 build/prepare.py 中的版本、对应官方发布资产名称及经过核验的 SHA256，适配 Mac 构建来源后重新执行工作流。
+
+## 下载功能
+粘贴 URL → 选择目录 → 开始下载。默认 16 连接，支持 1/2/4/8/16、3 任务并发、暂停、断点续传、自动重试、下载速度和历史记录。分片效率由服务端与真实网络决定。
+
+内核使用本地随机端口与认证密钥。保留任务文件与 .aria2 控制文件，重启软件可恢复任务。任务与日志仅存本机。
+
+## 签名与测试
+- Mac 构建使用 PyInstaller 默认 ad-hoc 签名；未配置 Apple Developer ID 与 notarization。
+- Windows EXE 未配置 Authenticode 签名。系统可能显示未认可发行者；正式发布应使用自己的签名证书。
+- 不关闭系统安全保护，也不自动修改安全策略。
+- 本次在 Linux 上执行了 Python 语法检查和自动化单元测试；未能执行原生构建工作流或真实 aria2 自测。
+- 内核对应源码（官方 tar.xz）与原发布包许可材料将随构建产物分发。第三方材料版权属于各权利人。

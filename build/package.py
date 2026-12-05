@@ -1,0 +1,49 @@
+"""Native build: full bundled runtime, aria2 and corresponding upstream source."""
+import os, subprocess, sys, platform, shutil
+from pathlib import Path
+ROOT=Path(__file__).resolve().parent.parent
+os.chdir(ROOT)
+BIN=ROOT/"bin"; dist=ROOT/"dist"; output=ROOT/"release"; output.mkdir(exist_ok=True)
+def cmd(*args): subprocess.run([str(x) for x in args],check=True)
+def main():
+    cmd(sys.executable,"build/prepare.py")
+    cmd(sys.executable,"build/icon.py")
+    cmd(sys.executable,"-m","unittest","-v")
+    name="FetchFlow"
+    args=[sys.executable,"-m","PyInstaller","--noconfirm","--clean","--windowed","--workpath",str(ROOT/".pyinstaller-work"),"--name",name,"--collect-data","certifi"]
+    for p in sorted(BIN.iterdir()):
+        if p.name=="README.txt": continue
+        flag="--add-binary" if p.name=="aria2c" or p.suffix.lower() in (".exe",".dll") else "--add-data"
+        args += [flag,str(p)+":bin"]
+    if sys.platform=="win32":
+        args+=["--onefile","--icon",str(ROOT/"assets/icon.ico")]
+        cmd(*args,"app.py")
+        exe=dist/f"{name}.exe"
+        report=output/"windows-selftest.json"
+        cmd(exe,"--self-test",report)
+        shutil.copy2(exe,output/"FetchFlow-1.1.0-Windows-x64.exe")
+    elif sys.platform=="darwin":
+        args+=["--onedir","--icon",str(ROOT/"assets/icon.icns"),"--osx-bundle-identifier","com.fetchflow.app","--target-arch",platform.machine()]
+        cmd(*args,"app.py")
+        app=dist/f"{name}.app"
+        report=output/"mac-selftest.json"
+        cmd(app/"Contents"/"MacOS"/name,"--self-test",report)
+        cmd("codesign","--verify","--deep","--strict",app)
+        # Ensure the copied aria2 has no unresolved absolute third-party dependencies.
+        for p in app.rglob("*"):
+            if p.name=="aria2c" and p.is_file() and not p.is_symlink():
+                deps=subprocess.check_output(["otool","-L",str(p)],text=True)
+                for line in deps.splitlines()[1:]:
+                    dep=line.strip().split(" (",1)[0]
+                    if dep.startswith("/") and not dep.startswith(("/usr/lib/","/System/Library/")):
+                        raise RuntimeError("External aria2 dependency: "+dep)
+        staging=ROOT/"dmg-stage"
+        if staging.exists(): shutil.rmtree(staging)
+        staging.mkdir(); cmd("ditto",app,staging/app.name)
+        (staging/"Applications").symlink_to("/Applications")
+        dmg=output/f"FetchFlow-1.1.0-macOS-{platform.machine()}.dmg"
+        if dmg.exists(): dmg.unlink()
+        cmd("hdiutil","create","-volname","FetchFlow","-srcfolder",staging,"-format","UDZO","-ov",dmg)
+        cmd("hdiutil","verify",dmg)
+    else: raise RuntimeError("Native OS required")
+if __name__=="__main__": main()

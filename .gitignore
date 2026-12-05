@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.build-venv/
+.pyinstaller-work/
+dist/
+release/
+dmg-stage/
+*.spec
+bin/*
+!bin/README.txt
+assets/*.ico
+assets/*.icns
