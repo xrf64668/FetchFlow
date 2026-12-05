@@ -1,11 +1,11 @@
-# FetchFlow 1.3.1 — 原生安装包构建项目
+# FetchFlow 1.3.2 — 原生安装包构建项目
 
 目标：打开 DMG 或 EXE 即可使用。最终产物集成 Python 解释器、Tk/Tcl GUI、aria2 下载内核、TLS 证书和内核对应源码。终端用户无需安装 Python、Homebrew 或 aria2。
 
 ## 产物（构建成功后）
-- FetchFlow-1.3.1-macOS-arm64.dmg：Apple Silicon Mac（M 系列）
-- FetchFlow-1.3.1-macOS-x86_64.dmg：Intel Mac
-- FetchFlow-1.3.1-Windows-x64.exe：Windows 64 位便携式独立应用（无需安装程序或管理员权限）
+- FetchFlow-1.3.2-macOS-arm64.dmg：Apple Silicon Mac（M 系列）
+- FetchFlow-1.3.2-macOS-x86_64.dmg：Intel Mac
+- FetchFlow-1.3.2-Windows-x64.exe：Windows 64 位便携式独立应用（无需安装程序或管理员权限）
 
 从 GitHub Releases 下载对应操作系统的已构建发行文件。
 
@@ -74,3 +74,7 @@ V1.2.0 改用 macOS 风格的圆角卡片、系统浅色/深色模式、自带�
 - 「删除缓存并移除」：确认内核已停止后，只删除该任务对应的未完成文件与 .aria2 控制文件。其他下载文件和目录不受影响。
 - 已完成文件一律保留；缺少可信断点且无法确认所有权的文件不删除。
 - 删除失败保留任务记录和错误日志，可重试。构建原生自检覆盖真实暂停任务移除、保留部分文件与断点以及清理缓存。
+
+## V1.3.2 内核更新检测修复
+
+优先查询 GitHub 官方稳定版发布页的重定向标签；失败后查询完整的官方 API JSON。对截断响应、超长响应、限流或网络故障做明确处理，错误记录至运行日志，不影响下载。三平台原生打包自检额外联网查询实际 aria2 版本。

@@ -11,6 +11,16 @@ if __name__=="__main__" and len(sys.argv)>2 and sys.argv[1]=="--self-test":
     from selftest import run
     sys.exit(run(sys.argv[2]))
 
+if __name__=="__main__" and len(sys.argv)>2 and sys.argv[1]=="--update-self-test":
+    import json
+    notes=[];result={}
+    try:
+        version=latest_release(notes.append);result.update(ok=True,version=version)
+    except Exception as e:result.update(ok=False,error=str(e))
+    result["diagnostics"]=notes
+    Path(sys.argv[2]).write_text(json.dumps(result,ensure_ascii=True,indent=2),encoding="utf-8")
+    sys.exit(0 if result["ok"] else 1)
+
 import customtkinter as ctk
 ctk.set_appearance_mode("System")
 ctk.set_default_color_theme("blue")
@@ -121,9 +131,9 @@ class App:
             b=ctk.CTkButton(side,text=name,command=lambda k=key:self.switch(k),anchor="w",height=39,corner_radius=8,font=font(13,"bold"),fg_color="transparent",hover_color=("#DDDEE4","#34343A"),text_color=TEXT)
             b.grid(row=i+2,column=0,sticky="ew",padx=12,pady=2);self.nav[key]=b
         self.engine_label=label(side,"内核启动中",12,MUTED,anchor="w");self.engine_label.grid(row=8,column=0,sticky="ew",padx=18,pady=(8,4))
-        btn(side,"检查内核更新",self.check_update,width=160).grid(row=9,column=0,padx=14,pady=(0,9),sticky="ew")
+        self.update_button=btn(side,"检查内核更新",self.check_update,width=160);self.update_button.grid(row=9,column=0,padx=14,pady=(0,9),sticky="ew")
         btn(side,"运行日志",self.show_logs,width=160).grid(row=10,column=0,padx=14,pady=(0,9),sticky="ew")
-        label(side,"v1.3.1",11,MUTED).grid(row=11,column=0,pady=(0,18))
+        label(side,"v1.3.2",11,MUTED).grid(row=11,column=0,pady=(0,18))
         main=ctk.CTkFrame(r,fg_color=BG,corner_radius=0);main.grid(row=0,column=1,sticky="nsew");main.grid_columnconfigure(0,weight=1);main.grid_rowconfigure(2,weight=1)
         head=ctk.CTkFrame(main,fg_color="transparent");head.grid(row=0,column=0,sticky="ew",padx=26,pady=(25,12));head.grid_columnconfigure(0,weight=1)
         self.heading=label(head,"全部任务",26,TEXT,"bold",anchor="w");self.heading.grid(row=0,column=0,sticky="w")
@@ -315,20 +325,29 @@ class App:
         request();d.after(100,update)
     def check_update(self):
         if self.checking:return
-        if not self.version:messagebox.showinfo("内核","请等待内核启动。");return
-        self.checking=True;self.footer.configure(text="检查官方 aria2 版本中…")
+        if not self.version:messagebox.showinfo("内核","请等待内核启动。",parent=self.root);return
+        self.checking=True;self.update_button.configure(state="disabled",text="正在检查…")
+        self.footer.configure(text="检查官方 aria2 版本中…")
+        if self.worker:self.worker.log.info("检查 aria2 最新稳定版，当前 %s",self.version)
         def work():
-            try:self.update_queue.put((True,latest_release()))
-            except Exception as e:self.update_queue.put((False,str(e)))
+            try:
+                diagnostic=(lambda msg:self.worker.log.info("内核更新检查：%s",msg)) if self.worker else None
+                self.update_queue.put((True,latest_release(diagnostic)))
+            except Exception as e:
+                if self.worker:self.worker.log.warning("内核更新检查失败：%s",e)
+                self.update_queue.put((False,"暂时无法获取官方版本，请检查网络或代理后重试。详细原因见运行日志。"))
         threading.Thread(target=work,daemon=True).start();self.root.after(200,self.update_result)
     def update_result(self):
         try:ok,result=self.update_queue.get_nowait()
         except queue.Empty:self.root.after(200,self.update_result);return
-        self.checking=False;self.footer.configure(text="内核已连接" if self.ready else "内核未连接")
-        if not ok:messagebox.showwarning("检查失败",result);return
+        self.checking=False;self.update_button.configure(state="normal",text="检查内核更新")
+        if not ok:
+            self.footer.configure(text="更新检查未完成 · 内核下载功能不受影响")
+            messagebox.showwarning("暂时无法检查更新",f"当前内核：{self.version}\n\n{result}",parent=self.root);return
+        self.footer.configure(text=f"官方 aria2 稳定版：{result}")
         if needs_update(self.version,result):
-            if messagebox.askyesno("发现新版",f"当前 {self.version} · 最新 {result}\n请使用新版 FetchFlow 更新内核。打开官方发布页面？"):webbrowser.open(RELEASES)
-        else:messagebox.showinfo("已是最新版本",f"当前版本：{self.version}\n官方稳定版：{result}")
+            if messagebox.askyesno("发现新版",f"当前 {self.version} · 最新 {result}\n请使用新版 FetchFlow 更新内核。打开官方发布页面？",parent=self.root):webbrowser.open(RELEASES)
+        else:messagebox.showinfo("已是最新版本",f"当前版本：{self.version}\n官方稳定版：{result}",parent=self.root)
     def close(self):
         if self.closing:return
         self.closing=True;self.watch_stop.set();self.footer.configure(text="正在后台保存断点并退出…");self.refresh()

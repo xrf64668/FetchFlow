@@ -26,7 +26,8 @@ def main():
         report=output/"windows-selftest.json"
         verify(exe,"--self-test",report)
         verify(exe,"--ui-self-test",output/"windows-ui-selftest.json")
-        shutil.copy2(exe,output/"FetchFlow-1.3.1-Windows-x64.exe")
+        verify(exe,"--update-self-test",output/"windows-update-selftest.json")
+        shutil.copy2(exe,output/"FetchFlow-1.3.2-Windows-x64.exe")
     elif sys.platform=="darwin":
         args+=["--onedir","--icon",str(ROOT/"assets/icon.icns"),"--osx-bundle-identifier","com.fetchflow.app","--target-arch",platform.machine()]
         cmd(*args,"app.py")
@@ -34,6 +35,7 @@ def main():
         report=output/"mac-selftest.json"
         verify(app/"Contents"/"MacOS"/name,"--self-test",report)
         verify(app/"Contents"/"MacOS"/name,"--ui-self-test",output/"mac-ui-selftest.json")
+        verify(app/"Contents"/"MacOS"/name,"--update-self-test",output/"mac-update-selftest.json")
         cmd("codesign","--verify","--deep","--strict",app)
         # Ensure the copied aria2 has no unresolved absolute third-party dependencies.
         for p in app.rglob("*"):
@@ -47,7 +49,7 @@ def main():
         if staging.exists(): shutil.rmtree(staging)
         staging.mkdir(); cmd("ditto",app,staging/app.name)
         (staging/"Applications").symlink_to("/Applications")
-        dmg=output/f"FetchFlow-1.3.1-macOS-{platform.machine()}.dmg"
+        dmg=output/f"FetchFlow-1.3.2-macOS-{platform.machine()}.dmg"
         if dmg.exists(): dmg.unlink()
         cmd("hdiutil","create","-volname","FetchFlow","-srcfolder",staging,"-format","UDZO","-ov",dmg)
         cmd("hdiutil","verify",dmg)
