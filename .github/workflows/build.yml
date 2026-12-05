@@ -57,9 +57,9 @@ jobs:
           for file in "${files[@]}"; do
             sha256sum "$file" | sed "s|artifacts/[^/]*/||" > "$file.sha256"
           done
-          if ! gh release view v1.4.0 > /dev/null 2>&1; then
-            gh release create v1.4.0 --target "$GITHUB_SHA" --title "FetchFlow 1.4.0" --notes "Batch download: paste multiple URLs, deduplicate, safely rename collisions, persist and queue with up to three active downloads. Includes immediate task removal, cache cleanup, asynchronous runtime and logging. Bundled aria2 is verified by real HTTP pause, resume, restart, outage recovery and SHA256 checks. macOS builds are ad-hoc signed, Windows EXE is unsigned."
+          if ! gh release view v1.4.1 > /dev/null 2>&1; then
+            gh release create v1.4.1 --target "$GITHUB_SHA" --title "FetchFlow 1.4.1" --notes "Improve aria2 update resilience: compact redirect, gzip API, retry and official homepage fallback; nonmodal result dialog and independent UI heartbeat. Includes immediate task removal, cache cleanup, asynchronous runtime and logging. Bundled aria2 is verified by real HTTP pause, resume, restart, outage recovery and SHA256 checks. macOS builds are ad-hoc signed, Windows EXE is unsigned."
           fi
           for file in "${files[@]}"; do
-            gh release upload v1.4.0 "$file" "$file.sha256" --clobber
+            gh release upload v1.4.1 "$file" "$file.sha256" --clobber
           done

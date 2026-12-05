@@ -5,7 +5,7 @@ from pathlib import Path
 from engine import data_dir, human, eta
 from tasks import new_task, parse_links
 from runtime import Runtime, tail, redact
-from updater import latest_release, needs_update, RELEASES
+from updater import check_release, needs_update, RELEASES
 
 if __name__=="__main__" and len(sys.argv)>2 and sys.argv[1]=="--self-test":
     from selftest import run
@@ -15,7 +15,7 @@ if __name__=="__main__" and len(sys.argv)>2 and sys.argv[1]=="--update-self-test
     import json
     notes=[];result={}
     try:
-        version=latest_release(notes.append);result.update(ok=True,version=version)
+        result.update(ok=True,**check_release(notes.append))
     except Exception as e:result.update(ok=False,error=str(e))
     result["diagnostics"]=notes
     Path(sys.argv[2]).write_text(json.dumps(result,ensure_ascii=True,indent=2),encoding="utf-8")
@@ -160,21 +160,32 @@ class App:
         self.store=data_dir();self.tasks=[];self.worker=None;self.ready=False;self.version="";self.closing=False
         self.filter="all";self.cards={};self.pending=set();self.update_queue=queue.Queue();self.checking=False;self.dialog=None
         self.directory=str(Path.home()/"Downloads");self.threads=16;self.log_dialog=None;self.log_queue=queue.Queue()
-        self.add_request=None;self.add_button=None;self.nav_signature=None;self.engine_signature=None;self.heartbeat=time.monotonic();self.watch_stop=threading.Event()
+        self.add_request=None;self.add_button=None;self.nav_signature=None;self.engine_signature=None;self.heartbeat=time.monotonic();self.watch_stop=threading.Event();self.modal_depth=0;self.update_dialog=None
         self.build();root.protocol("WM_DELETE_WINDOW",self.close)
         if start_worker:
             try:
                 self.worker=Runtime(self.store);self.worker.start()
                 root.report_callback_exception=self.callback_error
-                root.after(100,self.poll)
+                root.after(100,self.poll);root.after(250,self.heartbeat_tick)
                 threading.Thread(target=self.watchdog,name="UIWatchdog",daemon=True).start()
             except Exception as e:self.footer.configure(text="后台启动失败："+str(e))
     def callback_error(self,exc,value,tb):
         if self.worker:self.worker.log.error("UI 回调异常: %s","".join(traceback.format_exception(exc,value,tb)))
         self.footer.configure(text="界面操作异常，请查看运行日志")
+    def heartbeat_tick(self):
+        self.heartbeat=time.monotonic()
+        if not self.closing:self.root.after(500,self.heartbeat_tick)
+    def native_dialog(self,fn,*args,**kwargs):
+        # macOS modal dialogs may suspend the Tk event loop until acknowledged.
+        self.modal_depth+=1;started=time.monotonic();self.heartbeat=started
+        try:return fn(*args,**kwargs)
+        finally:
+            elapsed=time.monotonic()-started;self.modal_depth=max(0,self.modal_depth-1);self.heartbeat=time.monotonic()
+            if self.worker and elapsed>8:self.worker.log.info("原生对话框等待用户 %.1f 秒，已返回",elapsed)
     def watchdog(self):
         last=0
         while not self.watch_stop.wait(2):
+            if self.modal_depth or self.closing:continue
             delay=time.monotonic()-self.heartbeat
             if delay>8 and time.monotonic()-last>30:
                 last=time.monotonic()
@@ -201,7 +212,7 @@ class App:
         self.engine_label=label(side,"内核启动中",12,MUTED,anchor="w");self.engine_label.grid(row=8,column=0,sticky="ew",padx=18,pady=(8,4))
         self.update_button=btn(side,"检查内核更新",self.check_update,width=160);self.update_button.grid(row=9,column=0,padx=14,pady=(0,9),sticky="ew")
         btn(side,"运行日志",self.show_logs,width=160).grid(row=10,column=0,padx=14,pady=(0,9),sticky="ew")
-        label(side,"v1.4.0",11,MUTED).grid(row=11,column=0,pady=(0,18))
+        label(side,"v1.4.1",11,MUTED).grid(row=11,column=0,pady=(0,18))
         main=ctk.CTkFrame(r,fg_color=BG,corner_radius=0);main.grid(row=0,column=1,sticky="nsew");main.grid_columnconfigure(0,weight=1);main.grid_rowconfigure(2,weight=1)
         head=ctk.CTkFrame(main,fg_color="transparent");head.grid(row=0,column=0,sticky="ew",padx=26,pady=(25,12));head.grid_columnconfigure(0,weight=1)
         self.heading=label(head,"全部任务",26,TEXT,"bold",anchor="w");self.heading.grid(row=0,column=0,sticky="w")
@@ -216,22 +227,26 @@ class App:
         self.switch("all")
     def poll(self):
         self.heartbeat=time.monotonic()
-        if self.worker:
-            snap=None
-            try:snap=self.worker.snapshots.get_nowait()
-            except queue.Empty:pass
-            if snap:
-                self.tasks=snap["tasks"];self.directory=snap["directory"];self.threads=snap["threads"];self.ready=snap["ready"];self.version=snap["version"]
-                engine_signature=(self.ready,self.version)
-                if engine_signature!=self.engine_signature:
-                    self.engine_signature=engine_signature;self.engine_label.configure(text=("● aria2 "+self.version) if self.ready else "内核连接中",text_color=GREEN if self.ready else MUTED)
-            # Only process a bounded number per UI cycle.
-            for _ in range(32):
-                try:kind,args=self.worker.events.get_nowait()
-                except queue.Empty:break
-                self.handle_event(kind,args)
-            if snap or self.pending:self.refresh()
-        if not self.closing:self.root.after(200,self.poll)
+        try:
+            if self.worker:
+                snap=None
+                try:snap=self.worker.snapshots.get_nowait()
+                except queue.Empty:pass
+                if snap:
+                    self.tasks=snap["tasks"];self.directory=snap["directory"];self.threads=snap["threads"];self.ready=snap["ready"];self.version=snap["version"]
+                    engine_signature=(self.ready,self.version)
+                    if engine_signature!=self.engine_signature:
+                        self.engine_signature=engine_signature;self.engine_label.configure(text=("● aria2 "+self.version) if self.ready else "内核连接中",text_color=GREEN if self.ready else MUTED)
+                # Only process a bounded number per UI cycle.
+                for _ in range(32):
+                    try:kind,args=self.worker.events.get_nowait()
+                    except queue.Empty:break
+                    self.handle_event(kind,args)
+                if snap or self.pending:self.refresh()
+        except Exception as e:
+            self.callback_error(type(e),e,e.__traceback__)
+        finally:
+            if not self.closing:self.root.after(200,self.poll)
     def handle_event(self,kind,args):
         if kind=="notice":self.footer.configure(text=args[0]);return
         if kind=="done":self.pending.discard(args[0]);self.refresh();return
@@ -253,17 +268,17 @@ class App:
                 self.switch("all")
             elif self.add_button and self.add_button.winfo_exists():self.add_button.configure(state="normal")
             if not added or any(summary[k] for k in ("duplicates","invalid","existing","renamed","errors")):
-                messagebox.showinfo("批量添加结果",text,parent=self.root)
+                self.native_dialog(messagebox.showinfo,"批量添加结果",text,parent=self.root)
             return
         if kind=="error":
             request,msg=args;self.pending.discard(request)
             if request==self.add_request:
                 self.add_request=None
                 if self.add_button and self.add_button.winfo_exists():self.add_button.configure(state="normal")
-            self.refresh();messagebox.showerror("操作失败",msg);return
+            self.refresh();self.native_dialog(messagebox.showerror,"操作失败",msg);return
         if kind=="confirm":
             request,url,directory,name,threads=args
-            if self.dialog and self.dialog.winfo_exists() and messagebox.askyesno("继续已有下载","发现断点记录，确认来自同一个链接？",parent=self.dialog):
+            if self.dialog and self.dialog.winfo_exists() and self.native_dialog(messagebox.askyesno,"继续已有下载","发现断点记录，确认来自同一个链接？",parent=self.dialog):
                 self.worker.send("add",request,url,directory,name,threads,True)
             else:
                 self.add_request=None
@@ -320,7 +335,7 @@ class App:
         label(pad,"保存目录",12,MUTED,anchor="w").grid(row=4,column=0,sticky="w")
         f=ctk.CTkEntry(pad,height=38,corner_radius=9,border_width=1,border_color=BORDER);f.insert(0,self.directory);f.grid(row=5,column=0,sticky="ew",pady=(3,10))
         def choose():
-            p=filedialog.askdirectory(parent=d,initialdir=f.get())
+            p=self.native_dialog(filedialog.askdirectory,parent=d,initialdir=f.get())
             if p:f.delete(0,"end");f.insert(0,p)
         btn(pad,"选择",choose,width=70).grid(row=5,column=1,padx=(8,0),pady=(3,10))
         label(pad,"文件名（单链接可自定义）",12,MUTED,anchor="w").grid(row=6,column=0,sticky="w")
@@ -346,7 +361,7 @@ class App:
             if not self.worker or self.add_request:return
             raw=u.get("1.0","end-1c")
             try:links,duplicates,invalid=parse_links(raw)
-            except ValueError as e:messagebox.showerror("无法添加",str(e),parent=d);return
+            except ValueError as e:self.native_dialog(messagebox.showerror,"无法添加",str(e),parent=d);return
             if not links:return
             self.add_request=uuid.uuid4().hex;self.add_button.configure(state="disabled")
             if len(links)==1 and not duplicates and not invalid:
@@ -367,13 +382,13 @@ class App:
         try:
             if sys.platform=="win32":os.startfile(p)
             else:subprocess.Popen(["open" if sys.platform=="darwin" else "xdg-open",p])
-        except Exception as e:messagebox.showerror("打开失败",str(e))
+        except Exception as e:self.native_dialog(messagebox.showerror,"打开失败",str(e))
     def remove(self,t):
         if not self.worker or t["id"] in self.pending or self.closing:return
         def submit(delete):
             self.pending.add(t["id"]);self.worker.send("remove",t["id"],delete);self.refresh()
         if t["status"]=="complete":
-            if messagebox.askyesno("移除记录","移除此任务记录？已完成的文件不会删除。",parent=self.root):submit(False)
+            if self.native_dialog(messagebox.askyesno,"移除记录","移除此任务记录？已完成的文件不会删除。",parent=self.root):submit(False)
             return
         d=ctk.CTkToplevel(self.root);d.title("移除下载任务");d.geometry("530x255");d.resizable(False,False)
         d.configure(fg_color=CARD);d.transient(self.root);d.grab_set()
@@ -426,7 +441,7 @@ class App:
         def copy():
             d.clipboard_clear();d.clipboard_append(current)
         def export():
-            p=filedialog.asksaveasfilename(parent=d,defaultextension=".txt",initialfile="FetchFlow-"+choices[selected.get()]+".txt",filetypes=[("日志文本","*.txt")])
+            p=self.native_dialog(filedialog.asksaveasfilename,parent=d,defaultextension=".txt",initialfile="FetchFlow-"+choices[selected.get()]+".txt",filetypes=[("日志文本","*.txt")])
             if p:
                 content=current
                 def write():
@@ -441,29 +456,45 @@ class App:
         request();d.after(100,update)
     def check_update(self):
         if self.checking:return
-        if not self.version:messagebox.showinfo("内核","请等待内核启动。",parent=self.root);return
+        if not self.version:self.native_dialog(messagebox.showinfo,"内核","请等待内核启动。",parent=self.root);return
         self.checking=True;self.update_button.configure(state="disabled",text="正在检查…")
         self.footer.configure(text="检查官方 aria2 版本中…")
         if self.worker:self.worker.log.info("检查 aria2 最新稳定版，当前 %s",self.version)
         def work():
             try:
                 diagnostic=(lambda msg:self.worker.log.info("内核更新检查：%s",msg)) if self.worker else None
-                self.update_queue.put((True,latest_release(diagnostic)))
+                self.update_queue.put((True,check_release(diagnostic)))
             except Exception as e:
                 if self.worker:self.worker.log.warning("内核更新检查失败：%s",e)
                 self.update_queue.put((False,"暂时无法获取官方版本，请检查网络或代理后重试。详细原因见运行日志。"))
         threading.Thread(target=work,daemon=True).start();self.root.after(200,self.update_result)
     def update_result(self):
+        if self.closing:return
         try:ok,result=self.update_queue.get_nowait()
         except queue.Empty:self.root.after(200,self.update_result);return
         self.checking=False;self.update_button.configure(state="normal",text="检查内核更新")
         if not ok:
             self.footer.configure(text="更新检查未完成 · 内核下载功能不受影响")
-            messagebox.showwarning("暂时无法检查更新",f"当前内核：{self.version}\n\n{result}",parent=self.root);return
-        self.footer.configure(text=f"官方 aria2 稳定版：{result}")
-        if needs_update(self.version,result):
-            if messagebox.askyesno("发现新版",f"当前 {self.version} · 最新 {result}\n请使用新版 FetchFlow 更新内核。打开官方发布页面？",parent=self.root):webbrowser.open(RELEASES)
-        else:messagebox.showinfo("已是最新版本",f"当前版本：{self.version}\n官方稳定版：{result}",parent=self.root)
+            self.show_update_dialog("暂时无法检查更新",f"当前内核：{self.version}\n\n{result}",False);return
+        version=result["version"];source=result["source"];confirmed=result["authoritative"]
+        self.footer.configure(text=f"官方发布版本：{version} · {source}")
+        if needs_update(self.version,version):
+            title="发现新版";msg=f"当前版本：{self.version}\n公布版本：{version}\n来源：{source}\n\n请使用包含新版内核的 FetchFlow 更新。"
+        elif confirmed:
+            title="已是最新版本";msg=f"当前版本：{self.version}\n官方稳定版：{version}\n来源：{source}"
+        else:
+            title="已获取官网公布版本";msg=f"当前版本：{self.version}\n官网公布版本：{version}\n\nGitHub 最新发布暂时不可达，无法确认是否存在更高版本。"
+        self.show_update_dialog(title,msg,True)
+    def show_update_dialog(self,title,msg,show_link):
+        # Non-modal custom window: no native nested loop, no blocked heartbeat.
+        if self.update_dialog and self.update_dialog.winfo_exists():self.update_dialog.destroy()
+        d=ctk.CTkToplevel(self.root);self.update_dialog=d;d.title("aria2 内核更新");d.geometry("490x285");d.minsize(430,265);d.configure(fg_color=CARD);d.transient(self.root)
+        pad=ctk.CTkFrame(d,fg_color="transparent");pad.pack(fill="both",expand=True,padx=24,pady=20)
+        label(pad,title,21,TEXT,"bold",anchor="w").pack(anchor="w")
+        label(pad,msg,13,MUTED,wraplength=430,justify="left",anchor="w").pack(anchor="w",pady=(10,10))
+        actions=ctk.CTkFrame(pad,fg_color="transparent");actions.pack(side="bottom",fill="x")
+        btn(actions,"关闭",d.destroy,True,width=85).pack(side="right")
+        if show_link:btn(actions,"官方发布页",lambda:webbrowser.open(RELEASES),width=110).pack(side="right",padx=8)
     def close(self):
         if self.closing:return
         self.closing=True;self.watch_stop.set();self.footer.configure(text="正在后台保存断点并退出…");self.refresh()
@@ -523,6 +554,15 @@ if __name__=="__main__":
                 assert app._filename_input.cget("state")=="normal"
                 app.dialog.destroy();report["batch_dialog"]=True
                 app.show_logs();root.update_idletasks();assert app.log_dialog.winfo_exists();app.log_dialog.destroy()
+                def simulated_modal():
+                    assert app.modal_depth==1
+                    raise ValueError("simulated native dialog error")
+                try:app.native_dialog(simulated_modal)
+                except ValueError:pass
+                assert app.modal_depth==0
+                app.show_update_dialog("版本检测结果","测试版本",True);root.update_idletasks()
+                assert app.update_dialog.winfo_exists() and app.update_dialog.grab_current() is None
+                app.update_dialog.destroy();report["modal_watchdog_guard"]=True;report["nonblocking_update_result"]=True
             report.update(ok=True,pause_resume_controls=True,log_viewer=True)
         except Exception as e:
             report.update(ok=False,error=repr(e),traceback=traceback.format_exc())
