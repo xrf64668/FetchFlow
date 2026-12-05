@@ -41,7 +41,7 @@ def state_text(t):
     if st=="active" and not t.get("speed") and time.monotonic()-t.get("stalled_at",time.monotonic())>12: return "等待连接 · 自动重试"
     return {"starting":"正在准备","waiting":"排队中","active":"下载中","paused":"已暂停","retrying":"连接中断 · 正在重试","complete":"已完成","error":"需要处理","stopped":"等待恢复"}.get(st,st)
 class AutoHidingTaskList(ctk.CTkScrollableFrame):
-    """Only reserve scrollbar space when the canvas really overflows."""
+    """Scrollbar visibility follows measured content rather than stale yview fractions."""
     def __init__(self,parent,**kwargs):
         super().__init__(parent,**kwargs)
         self.scrollbar_visible=False
@@ -56,18 +56,29 @@ class AutoHidingTaskList(ctk.CTkScrollableFrame):
         self._queue_visibility()
     def _queue_visibility(self,event=None):
         if self._visibility_job is None:
-            self._visibility_job=self.after_idle(self._sync_visibility)
+            # Wait for geometry propagation after cards have been removed/added.
+            self._visibility_job=self.after(30,self._sync_visibility)
     def _sync_visibility(self):
         self._visibility_job=None
         try:
-            first,last=self._parent_canvas.yview()
-            overflow=(last-first)<0.99999
+            canvas=self._parent_canvas
+            viewport=canvas.winfo_height()
+            content=self.winfo_reqheight()
+            mapped=bool(self._parent_frame.winfo_ismapped())
+            overflow=mapped and viewport>1 and content>viewport+1
             if overflow!=self.scrollbar_visible:
                 if overflow:self._scrollbar.grid()
                 else:self._scrollbar.grid_remove()
                 self.scrollbar_visible=overflow
-            if not overflow and first>0:self._parent_canvas.yview_moveto(0)
-        except tk.TclError:pass
+                self._queue_visibility()
+            if mapped and viewport>1:
+                # Explicitly correct the region after a previously scrolled list shrinks.
+                region=(0,0,max(1,canvas.winfo_width()),max(1,content))
+                current=tuple(int(float(x)) for x in canvas.tk.splitlist(canvas.cget("scrollregion")))
+                if current!=region:canvas.configure(scrollregion=region)
+                first,last=canvas.yview()
+                if not overflow and first>0:canvas.yview_moveto(0)
+        except (tk.TclError,ValueError):pass
     def destroy(self):
         if self._visibility_job is not None:
             try:self.after_cancel(self._visibility_job)
@@ -252,6 +263,7 @@ class App:
             if card.grid_info().get("row")!=i:card.grid(row=i,column=0,sticky="ew",padx=3,pady=(0,10))
             card.update_card()
         if not visible and not self.empty.grid_info():self.empty.grid(row=2,column=0,sticky="new",padx=(23,23),pady=(5,0))
+        self.list._queue_visibility()
     def new_download(self):
         if self.dialog and self.dialog.winfo_exists():self.dialog.focus_force();return
         d=ctk.CTkToplevel(self.root);self.dialog=d;d.title("新建下载");d.geometry("560x385");d.resizable(False,False);d.configure(fg_color=CARD);d.transient(self.root);d.grab_set()
@@ -437,6 +449,8 @@ if __name__=="__main__":
             report.update(ok=True,pause_resume_controls=True,log_viewer=True)
         except Exception as e:
             report.update(ok=False,error=repr(e),traceback=traceback.format_exc())
+            try:report["geometry"]={"canvas_h":app.list._parent_canvas.winfo_height(),"content_req_h":app.list.winfo_reqheight(),"content_h":app.list.winfo_height(),"yview":app.list._parent_canvas.yview(),"region":str(app.list._parent_canvas.cget("scrollregion")),"bar_visible":app.list.scrollbar_visible}
+            except Exception:pass
         finally:
             Path(sys.argv[2]).write_text(json.dumps(report,indent=2),encoding="utf-8")
             root.destroy()
